@@ -111,7 +111,7 @@ export const en = {
     title: 'Administration', general: 'General', publicUrl: 'Public address of Nial-Infra', publicUrlHint: 'Used in the links sent by email, e.g. https://nial-infra.example.com',
     allowRegistration: 'Allow anyone to create an account (they still see no client without an invitation)', smtp: 'Email server (SMTP)',
     smtpHelp: 'Needed to send invitations and password-reset links.', host: 'Server', port: 'Port', secure: 'Implicit TLS (port 465)',
-    smtpUser: 'Username', smtpPassword: 'Password', smtpPasswordKept: 'A password is stored. Leave empty to keep it.', from: 'Sender address',
+    smtpUser: 'Username', smtpPassword: 'Password', smtpPasswordKept: 'A password is stored. Leave empty to keep it.', from: 'Sender address', currentPassword: 'Your password', currentPasswordHint: 'Required to change the public address or the SMTP server.',
     fromHint: 'e.g. Nial-Infra <nial-infra@example.com>', testTo: 'Send a test to', test: 'Send a test email', testSent: 'Test email sent', saved: 'Settings saved',
     library: 'Equipment catalog', libraryHelp: 'Models added here appear in the device library for every client.', libraryAdd: 'Add a model',
     libraryEmpty: 'No custom model yet.', label: 'Name in the library', units: 'Height (U)', users: 'Users',

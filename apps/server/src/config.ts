@@ -14,6 +14,8 @@ export interface Config {
   /** requests per minute and IP on the whole API */
   apiRateLimit: number;
   trustProxy: boolean;
+  /** When set, the public address and SMTP server can only be changed by whoever runs the server (stored values stay), never from the admin panel. */
+  lockMailSettings: boolean;
   /** Public address used in e-mailed links when the admin panel has none (PUBLIC_URL). Never taken from the request. */
   publicUrl: string;
   adminEmail?: string;
@@ -72,6 +74,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     apiRateLimit: Number(env.API_RATE_LIMIT ?? 1000),
     publicUrl: (env.PUBLIC_URL ?? '').trim().replace(/\/+$/, ''),
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
+    lockMailSettings: env.LOCK_MAIL_SETTINGS === '1' || env.LOCK_MAIL_SETTINGS === 'true',
     adminEmail: env.ADMIN_EMAIL || undefined,
     adminPassword: env.ADMIN_PASSWORD || undefined,
     licenseServerUrl: (env.LICENSE_SERVER_URL ?? 'https://lcsinfra.nial-tech.com').trim().replace(/\/+$/, ''),
