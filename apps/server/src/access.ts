@@ -47,3 +47,8 @@ export async function requireManage(db: Db, req: Request, clientId: string | und
   if (!(await store.members.roleOf(db, clientId, user.id))) throw new HttpError(404, 'Client not found');
   throw new HttpError(403, 'Insufficient permissions');
 }
+
+/** True when the signed-in user owns the client (no error otherwise). */
+export async function isOwner(db: Db, req: Request, clientId: string): Promise<boolean> {
+  return (await store.clients.get(db, clientId))?.ownerId === req.user!.id;
+}
