@@ -9,9 +9,10 @@ import {
   forgotPasswordSchema, inviteAcceptSchema, inviteCreateSchema, libraryItemSchema, memberUpdateSchema, rackSchema, rackUpdateSchema,
   registerSchema, resetPasswordSchema, settingsUpdateSchema, smtpTestSchema, type AdminSettings, type AdminUser, type MemberRole,
 } from '@nial-infra/shared';
-import { clientOf, requireClient, requireManage } from '../access';
+import { clientOf, isOwner, requireClient, requireManage } from '../access';
+import { audit } from '../audit';
 import { encrypt } from '../crypto';
-import { baseUrl, inviteMail, resetMail, sendMail, smtpReady } from '../mailer';
+import { baseUrl, forbiddenSmtpHost, inviteMail, resetMail, sendMail, smtpErrorText, smtpReady } from '../mailer';
 import type { Config } from '../config';
 import { adminOnly, authenticate, signToken } from '../auth';
 import { tx } from '../db';
@@ -32,6 +33,28 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: cfg.loginRateLimit, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many attempts, try again later' } });
 
   const accountThrottle = new LoginThrottle(cfg.accountLockLimit);
+
+  // Per-client size limits: a single account cannot grow the database without bound.
+  const LIMITS = { devices: 5000, links: 20000, racks: 500, sites: 500 } as const;
+  const TABLE = { devices: 'devices', links: 'links', racks: 'racks', sites: 'sites' } as const;
+  async function assertRoom(db: Pool | import('pg').PoolClient, kind: keyof typeof LIMITS, clientId: string, adding = 1) {
+    const sql = kind === 'links'
+      ? 'SELECT count(*) FROM links l JOIN devices d ON d.id=l.source_id WHERE d.client_id=$1'
+      : `SELECT count(*) FROM ${TABLE[kind]} WHERE client_id=$1`;
+    const n = Number((await db.query(sql, [clientId])).rows[0].count);
+    if (n + adding > LIMITS[kind]) throw new HttpError(400, `Limit reached: at most ${LIMITS[kind]} ${kind} per client`);
+  }
+  // Heavy endpoints (import, exports, validation, restore): few at once, so a handful of requests cannot starve the server.
+  let heavyRunning = 0;
+  const heavy: import('express').RequestHandler = (_req, res, next) => {
+    if (heavyRunning >= 4) { res.setHeader('Retry-After', '5'); res.status(503).json({ error: 'Server busy, try again in a few seconds' }); return; }
+    heavyRunning++;
+    let done = false;
+    const end = () => { if (!done) { done = true; heavyRunning--; } };
+    res.on('finish', end); res.on('close', end);
+    next();
+  };
+  const heavyLimiter = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' }, keyGenerator: (req) => (req as Request).user?.id ?? req.ip ?? 'anon', validate: false });
 
   r.get('/health', ah(async (_req, res) => { await pool.query('SELECT 1'); res.json({ status: 'ok' }); }));
 
@@ -54,9 +77,10 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     if (wait) { res.setHeader('Retry-After', String(wait)); throw new HttpError(429, 'Too many failed attempts for this account, try again later'); }
     const row = await store.users.getWithHash(pool, email);
     const ok = await bcrypt.compare(password, row?.password_hash ?? DUMMY_HASH);
-    if (!row || !ok) { accountThrottle.fail(key); throw new HttpError(401, 'Invalid email or password'); }
+    if (!row || !ok) { accountThrottle.fail(key); audit('login_failed', req, { email: key }); throw new HttpError(401, 'Invalid email or password'); }
     accountThrottle.ok(key);
-    if (row.locked_at) throw new HttpError(423, 'Account locked');
+    if (row.locked_at) { audit('login_refused_locked', req, { user: row.id }); throw new HttpError(423, 'Account locked'); }
+    audit('login', req, { user: row.id });
     const user = store.mapUser(row);
     res.json({ token: signToken(user, cfg, store.passwordVersion(row)), user });
   }));
@@ -68,6 +92,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     // Every session opened before the change stops working; the caller gets a fresh token so it stays signed in.
     await store.users.update(pool, req.user!.id, { passwordHash: await bcrypt.hash(newPassword, cfg.bcryptRounds) });
     const fresh = await store.users.getAuth(pool, req.user!.id);
+    audit('password_changed', req);
     res.json({ success: true, token: signToken(req.user!, cfg, fresh?.passwordChangedAt ?? 0) });
   }));
 
@@ -92,6 +117,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
       if (inv) await store.invitations.accept(db, inv, u.id);
       return u;
     });
+    audit('register', req, { user: user.id, invited: !!inv });
     res.status(201).json({ token: signToken(user, cfg), user });
   }));
 
@@ -103,6 +129,8 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
       const st = await store.settings.get(pool);
       const row = await store.users.getWithHash(pool, email);
       if (!row || row.locked_at || !smtpReady(st.smtp)) return;
+      if (await store.passwordResets.recentlyIssued(pool, row.id)) return; // one mail per 5 minutes per account
+      audit('password_reset_requested', req, { user: row.id });
       const token = await store.passwordResets.create(pool, row.id);
       await sendMail(pool, cfg, { to: row.email, ...resetMail(`${baseUrl(st, cfg)}/?reset=${token}`) });
     } catch (e) {
@@ -115,6 +143,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     const userId = await store.passwordResets.consume(pool, token);
     if (!userId) throw new HttpError(400, 'This reset link is invalid or has expired');
     await store.users.setPassword(pool, userId, await bcrypt.hash(newPassword, cfg.bcryptRounds), true);
+    audit('password_reset_done', req, { user: userId });
     res.json({ success: true });
   }));
 
@@ -129,6 +158,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     if (!inv) throw new HttpError(404, 'Invitation is invalid or expired');
     if (inv.email !== req.user!.email.toLowerCase()) throw new HttpError(403, 'This invitation was sent to another e-mail address');
     await store.invitations.accept(pool, inv, req.user!.id);
+    audit('invitation_accepted', req, { client: inv.clientId });
     res.json({ clientId: inv.clientId });
   }));
 
@@ -144,13 +174,19 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     const client = (await store.clients.get(pool, id))!;
     const { email, role } = inviteCreateSchema.parse(req.body);
     if (email.toLowerCase() === req.user!.email.toLowerCase()) throw new HttpError(400, 'You cannot share a client with yourself');
+    // The server's SMTP account sends these mails to arbitrary addresses: cap what one account, one client and one recipient can trigger.
+    if ((await store.invitations.countRecent(pool, { invitedBy: req.user!.id })) >= 30) throw new HttpError(429, 'Too many invitations today, try again tomorrow');
+    if ((await store.invitations.countRecent(pool, {})) >= 300) throw new HttpError(429, 'The server reached its daily invitation limit, try again tomorrow');
+    if ((await store.invitations.countRecent(pool, { email: email.toLowerCase() })) >= 5) throw new HttpError(429, 'This address already received several invitations today');
+    if ((await store.invitations.countPending(pool, id)) >= 100) throw new HttpError(429, 'Too many pending invitations for this client');
     const { invitation, token } = await store.invitations.create(pool, id, email, role as MemberRole, req.user!.id);
     const st = await store.settings.get(pool);
     const link = `${baseUrl(st, cfg)}/?invite=${token}`;
     let emailSent = false;
     if (smtpReady(st.smtp)) {
-      try { await sendMail(pool, cfg, { to: email, ...inviteMail(client.name, role, link, req.user!.name) }); emailSent = true; } catch (e) { console.error('invitation mail failed:', (e as Error).message); }
+      try { await sendMail(pool, cfg, { to: email, ...inviteMail(client.name, role, link, `${req.user!.name} <${req.user!.email}>`) }); emailSent = true; } catch (e) { console.error('invitation mail failed:', (e as Error).message); }
     }
+    audit('invitation_created', req, { client: id, to: email.toLowerCase(), role, emailSent });
     // The link is returned to the sender so it can be passed on by hand when no mail could be sent.
     res.status(201).json({ invitation, emailSent, link });
   }));
@@ -168,16 +204,18 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     if (!(await store.members.roleOf(pool, id, userId))) throw new HttpError(404, 'Member not found');
     if ((await store.clients.get(pool, id))?.ownerId === userId) throw new HttpError(400, 'The owner keeps full access');
     await store.members.set(pool, id, userId, role as MemberRole);
+    audit('member_role_changed', req, { client: id, user: userId, role });
     res.json({ success: true });
   }));
   /** The owner/admin removes someone; any other member can also remove themselves (= leave a shared client). */
   r.delete('/clients/:id/members/:userId', auth, ah(async (req, res) => {
     const id = param(req, 'id'), userId = param(req, 'userId');
-    if (userId === req.user!.id && req.user!.role !== 'admin') {
+    if (userId === req.user!.id) {
       if (!(await store.members.roleOf(pool, id, userId))) throw new HttpError(404, 'Client not found');
     } else await requireManage(pool, req, id);
     if ((await store.clients.get(pool, id))?.ownerId === userId) throw new HttpError(400, 'The owner cannot be removed; delete the client instead');
     if (!(await store.members.remove(pool, id, userId))) throw new HttpError(404, 'Member not found');
+    audit('member_removed', req, { client: id, user: userId });
     res.json({ success: true });
   }));
 
@@ -190,11 +228,37 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   r.put('/admin/settings', auth, adminOnly, ah(async (req, res) => {
     const u = settingsUpdateSchema.parse(req.body);
     const st = await store.settings.get(pool);
-    if (u.publicUrl !== undefined) st.publicUrl = u.publicUrl.replace(/\/+$/, '');
+    const before = { publicUrl: st.publicUrl, smtpHost: st.smtp.host };
     if (u.allowRegistration !== undefined) st.allowRegistration = u.allowRegistration;
+    // The public address and the SMTP server decide where reset and invitation links are sent: changing them takes the admin's
+    // password again, is refused when the operator locked them, is logged, and every other admin is told.
+    const newUrl = u.publicUrl !== undefined ? u.publicUrl.replace(/\/+$/, '') : undefined;
+    const mailChange = (newUrl !== undefined && newUrl !== st.publicUrl)
+      || (!!u.smtp && (u.smtp.host !== st.smtp.host || u.smtp.port !== st.smtp.port || u.smtp.secure !== st.smtp.secure || u.smtp.user !== st.smtp.user || u.smtp.from !== st.smtp.from || (u.smtp.password !== undefined && u.smtp.password !== '')));
+    if (mailChange) {
+      if (cfg.lockMailSettings) throw new HttpError(403, 'The public address and the SMTP server are locked by the server configuration (LOCK_MAIL_SETTINGS)');
+      const key = `reauth:${req.user!.id}`;
+      const wait = accountThrottle.retryAfter(key);
+      if (wait) { res.setHeader('Retry-After', String(wait)); throw new HttpError(429, 'Too many failed attempts, try again later'); }
+      const hash = await store.users.hashOf(pool, req.user!.id);
+      if (!u.currentPassword || !hash || !(await bcrypt.compare(u.currentPassword, hash))) { accountThrottle.fail(key); throw new HttpError(400, 'Current password is incorrect'); }
+      accountThrottle.ok(key);
+      if (u.smtp && forbiddenSmtpHost(u.smtp.host)) throw new HttpError(400, 'This SMTP host is not allowed (loopback / link-local)');
+    }
+    if (newUrl !== undefined) st.publicUrl = newUrl;
     if (u.smtp) {
       const { password, ...rest } = u.smtp;
       st.smtp = { ...st.smtp, ...rest, passwordEnc: password === undefined ? st.smtp.passwordEnc : password === '' ? null : encrypt(password, cfg.encryptionKey) };
+    }
+    if (mailChange) {
+      audit('mail_settings_changed', req, { publicUrl: st.publicUrl, smtpHost: st.smtp.host, previousPublicUrl: before.publicUrl, previousSmtpHost: before.smtpHost });
+      // Warn the other admins through the PREVIOUS settings (the new ones are not trusted yet); best effort.
+      if (smtpReady(before.smtpHost ? { ...st.smtp, host: before.smtpHost } : st.smtp)) {
+        const others = (await store.users.list(pool)).filter((x) => x.role === 'admin' && x.id !== req.user!.id && !x.locked);
+        const subject = 'Nial-Infra – security: mail settings changed';
+        const text = `${req.user!.name} (${req.user!.email}) changed the public address or the SMTP server of Nial-Infra. If this was not expected, lock that account and check the server.\nFR : ${req.user!.name} (${req.user!.email}) a modifié l'adresse publique ou le serveur SMTP. Si ce n'est pas normal, verrouille ce compte et vérifie le serveur.`;
+        for (const o of others) await sendMail(pool, cfg, { to: o.email, subject, text, html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>')}</p>` }).catch(() => undefined);
+      }
     }
     await store.settings.save(pool, st);
     res.json(publicSettings(st));
@@ -204,7 +268,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     try {
       await sendMail(pool, cfg, { to, subject: 'Nial-Infra – test SMTP', text: 'SMTP is working. / Le SMTP fonctionne.', html: '<p>SMTP is working. / Le SMTP fonctionne.</p>' });
     } catch (e) {
-      throw new HttpError(400, `SMTP error: ${(e as Error).message}`.slice(0, 300));
+      throw new HttpError(400, smtpErrorText(e));
     }
     res.json({ success: true });
   }));
@@ -235,9 +299,11 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   r.post('/users/:id/lock', auth, adminOnly, ah(async (req, res) => {
     const id = param(req, 'id');
     if (id === req.user!.id) throw new HttpError(400, 'You cannot lock your own account');
+    audit('account_locked', req, { user: id });
     res.json({ user: adminView(await store.users.setLocked(pool, id, true)) });
   }));
   r.post('/users/:id/unlock', auth, adminOnly, ah(async (req, res) => {
+    audit('account_unlocked', req, { user: param(req, 'id') });
     res.json({ user: adminView(await store.users.setLocked(pool, param(req, 'id'), false)) });
   }));
   r.post('/users/:id/send-reset', auth, adminOnly, ah(async (req, res) => {
@@ -247,25 +313,30 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     if (!smtpReady(st.smtp)) throw new HttpError(400, 'E-mail (SMTP) is not configured: set it up first');
     const token = await store.passwordResets.create(pool, target.id);
     try { await sendMail(pool, cfg, { to: target.email, ...resetMail(`${baseUrl(st, cfg)}/?reset=${token}`) }); }
-    catch (e) { throw new HttpError(400, `SMTP error: ${(e as Error).message}`.slice(0, 300)); }
+    catch (e) { throw new HttpError(400, smtpErrorText(e)); }
+    audit('admin_sent_reset', req, { user: target.id });
     res.json({ success: true });
   }));
   r.delete('/users/:id', auth, adminOnly, ah(async (req, res) => {
     const id = param(req, 'id');
     if (id === req.user!.id) throw new HttpError(400, 'You cannot delete your own account');
-    const target = await store.users.get(pool, id);
-    if (!target) throw new HttpError(404, 'User not found');
-    if (target.role === 'admin' && (await store.users.adminCount(pool)) <= 1) throw new HttpError(400, 'Cannot delete the last admin');
-    await store.users.remove(pool, id);
+    await tx(pool, async (db) => {
+      await db.query("SELECT pg_advisory_xact_lock(hashtext('nial-admin-count'))"); // serialises concurrent deletions: two admins cannot both pass the check
+      const target = await store.users.get(db, id);
+      if (!target) throw new HttpError(404, 'User not found');
+      if (target.role === 'admin' && (await store.users.adminCount(db)) <= 1) throw new HttpError(400, 'Cannot delete the last admin');
+      await store.users.remove(db, id);
+    });
+    audit('account_deleted', req, { user: id });
     res.json({ success: true });
   }));
 
   /* -------------------------------- clients -------------------------------- */
   r.get('/clients', auth, ah(async (req, res) => { res.json({ clients: await store.clients.listFor(pool, req.user!) }); }));
-  // Every signed-in user can create their own clients (and then share them); admin-created ones have no owner.
+  // Every signed-in user (admins too) creates their own private clients and can share them.
   r.post('/clients', auth, ah(async (req, res) => {
     const { name } = clientSchema.parse(req.body);
-    res.status(201).json({ client: await store.clients.create(pool, name, req.user!.role === 'admin' ? null : req.user!.id) });
+    res.status(201).json({ client: await store.clients.create(pool, name, req.user!.id) });
   }));
   r.patch('/clients/:id', auth, ah(async (req, res) => {
     await requireManage(pool, req, param(req, 'id'));
@@ -275,6 +346,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   r.delete('/clients/:id', auth, ah(async (req, res) => {
     await requireManage(pool, req, param(req, 'id'));
     if (!(await store.clients.remove(pool, param(req, 'id')))) throw new HttpError(404, 'Client not found');
+    audit('client_deleted', req, { client: param(req, 'id') });
     res.json({ success: true });
   }));
   r.get('/clients/:id/topology', auth, ah(async (req, res) => {
@@ -282,21 +354,24 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     res.json(await store.loadTopology(pool, param(req, 'id'), role !== 'viewer'));
   }));
 
-  r.get('/clients/:id/export', auth, ah(async (req, res) => {
+  r.get('/clients/:id/export', auth, heavyLimiter, heavy, ah(async (req, res) => {
     await requireClient(pool, req, param(req, 'id'));
     const t = await store.loadTopology(pool, param(req, 'id'), false);
     res.setHeader('Content-Disposition', `attachment; filename="${safeFile(t.client.name)}.shmnlt"`);
     res.json(buildShmnlt(t.client.name, t.sites, t.devices, t.links, t.racks));
   }));
 
-  r.post('/clients/:id/import', auth, ah(async (req, res) => {
+  r.post('/clients/:id/import', auth, heavyLimiter, heavy, ah(async (req, res) => {
     const clientId = param(req, 'id');
     await requireClient(pool, req, clientId, 'write');
     const file = shmnltSchema.parse(req.body);
+    const canManage = await isOwner(pool, req, clientId);
     const ids = new Set(file.devices.map((d) => d.id));
     if (file.links.some((l) => !ids.has(l.sourceId) || !ids.has(l.destId))) throw new HttpError(400, 'A link refers to an unknown device');
     const result = await tx(pool, async (db) => {
       if (!(await store.clients.get(db, clientId))) throw new HttpError(404, 'Client not found');
+      await assertRoom(db, 'devices', clientId, file.devices.length);
+      await assertRoom(db, 'links', clientId, file.links.length);
       const siteByName = new Map((await store.sites.list(db, clientId)).map((s) => [s.name, s.id]));
       const fileSite = new Map(file.sites.map((s) => [s.id, s.name]));
       const idMap = new Map<string, string>();
@@ -313,8 +388,9 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
         let siteId: string | null = null;
         const sname = d.siteId ? fileSite.get(d.siteId) : undefined;
         if (sname) {
-          if (!siteByName.has(sname)) siteByName.set(sname, (await store.sites.create(db, clientId, sname)).id);
-          siteId = siteByName.get(sname)!;
+          // Only the owner creates sites (like in the UI); an editor's import puts such devices in no site.
+          if (!siteByName.has(sname) && canManage) siteByName.set(sname, (await store.sites.create(db, clientId, sname)).id);
+          siteId = siteByName.get(sname) ?? null;
         }
         const row = await store.devices.create(db, {
           clientId, siteId, name: d.name, type: d.type, model: d.model, serial: d.serial, role: d.role,
@@ -342,8 +418,8 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     const { note } = revisionCreateSchema.parse(req.body ?? {});
     res.status(201).json({ revision: await store.revisions.create(pool, param(req, 'id'), req.user!.id, note ?? '') });
   }));
-  r.post('/revisions/:id/restore', auth, ah(async (req, res) => {
-    await requireClient(pool, req, await clientOf.revision(pool, param(req, 'id')), 'write');
+  r.post('/revisions/:id/restore', auth, heavyLimiter, heavy, ah(async (req, res) => {
+    await requireManage(pool, req, await clientOf.revision(pool, param(req, 'id')));
     await tx(pool, (db) => store.revisions.restore(db, param(req, 'id'), req.user!.id));
     res.json({ success: true });
   }));
@@ -351,12 +427,13 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   /* --------------------------------- sites --------------------------------- */
   r.get('/sites', auth, ah(async (req, res) => {
     const clientId = q(req, 'clientId');
-    if (clientId || req.user!.role !== 'admin') await requireClient(pool, req, clientId);
+    await requireClient(pool, req, clientId);
     res.json({ sites: await store.sites.list(pool, clientId) });
   }));
   r.post('/sites', auth, ah(async (req, res) => {
     const s = siteSchema.parse(req.body);
     await requireManage(pool, req, s.clientId);
+    await assertRoom(pool, 'sites', s.clientId);
     res.status(201).json({ site: await store.sites.create(pool, s.clientId, s.name) });
   }));
   r.patch('/sites/:id', auth, ah(async (req, res) => {
@@ -372,13 +449,14 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   /* -------------------------------- devices -------------------------------- */
   r.get('/devices', auth, ah(async (req, res) => {
     const clientId = q(req, 'clientId');
-    const role = clientId || req.user!.role !== 'admin' ? await requireClient(pool, req, clientId) : 'admin';
+    const role = await requireClient(pool, req, clientId);
     const rows = await store.devices.list(pool, clientId);
     res.json({ devices: rows.map((d) => store.mapDevice(d, role !== 'viewer')) });
   }));
   r.post('/devices', auth, ah(async (req, res) => {
     const body = deviceCreateSchema.parse(req.body);
     await requireClient(pool, req, body.clientId, 'write');
+    await assertRoom(pool, 'devices', body.clientId);
     const row = await store.devices.create(pool, body, cfg.encryptionKey);
     res.status(201).json({ device: store.mapDevice(row) });
   }));
@@ -403,12 +481,13 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   r.get('/links', auth, ah(async (req, res) => {
     const clientId = q(req, 'clientId'), deviceId = q(req, 'deviceId');
     if (deviceId) await requireClient(pool, req, await clientOf.device(pool, deviceId));
-    else if (clientId || req.user!.role !== 'admin') await requireClient(pool, req, clientId);
+    else await requireClient(pool, req, clientId);
     res.json({ links: await store.links.list(pool, { clientId, deviceId }) });
   }));
   r.post('/links', auth, ah(async (req, res) => {
     const body = linkCreateSchema.parse(req.body);
     await requireClient(pool, req, await clientOf.device(pool, body.sourceId), 'write');
+    await assertRoom(pool, 'links', await clientOf.device(pool, body.sourceId));
     res.status(201).json({ link: await store.links.create(pool, body) });
   }));
   r.put('/links/:id', auth, ah(async (req, res) => {
@@ -425,6 +504,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   r.post('/racks', auth, ah(async (req, res) => {
     const body = rackSchema.parse(req.body);
     await requireClient(pool, req, body.clientId, 'write');
+    await assertRoom(pool, 'racks', body.clientId);
     res.status(201).json({ rack: await store.racks.create(pool, body) });
   }));
   r.put('/racks/:id', auth, ah(async (req, res) => {
@@ -438,14 +518,14 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   }));
 
   /* ---------------------------- validation & exports ---------------------------- */
-  r.post('/validate', auth, ah(async (req, res) => {
+  r.post('/validate', auth, heavyLimiter, heavy, ah(async (req, res) => {
     const { clientId } = validateSchema.parse(req.body);
     await requireClient(pool, req, clientId);
     const t = await store.loadTopology(pool, clientId, false);
     res.json({ alerts: validateTopology(t) });
   }));
 
-  r.get('/export/csv', auth, ah(async (req, res) => {
+  r.get('/export/csv', auth, heavyLimiter, heavy, ah(async (req, res) => {
     await requireClient(pool, req, q(req, 'clientId'));
     const t = await store.loadTopology(pool, String(req.query.clientId), false);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -453,7 +533,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     res.send('﻿' + cablingMatrixCsv(t.devices, t.links));
   }));
 
-  r.get('/export/pdf', auth, ah(async (req, res) => {
+  r.get('/export/pdf', auth, heavyLimiter, heavy, ah(async (req, res) => {
     await requireClient(pool, req, q(req, 'clientId'));
     const t = await store.loadTopology(pool, String(req.query.clientId), false);
     res.setHeader('Content-Type', 'application/pdf');
@@ -461,7 +541,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     writeCablingPdf(res, t.client, t.devices, t.links, validateTopology(t));
   }));
 
-  r.get('/export/config', auth, ah(async (req, res) => {
+  r.get('/export/config', auth, heavyLimiter, heavy, ah(async (req, res) => {
     const vendor = String(req.query.vendor ?? 'cisco') as Vendor;
     if (!VENDORS.includes(vendor)) throw new HttpError(400, 'Unknown vendor');
     let clientId = req.query.clientId ? String(req.query.clientId) : '';

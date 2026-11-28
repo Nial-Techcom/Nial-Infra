@@ -113,7 +113,7 @@ export const fr: Translation = {
     title: 'Administration', general: 'Général', publicUrl: 'Adresse publique de Nial-Infra', publicUrlHint: 'Utilisée dans les liens envoyés par e-mail, ex. https://nial-infra.exemple.com',
     allowRegistration: 'Autoriser tout le monde à créer un compte (sans invitation, aucun client n’est visible)', smtp: 'Serveur d’e-mail (SMTP)',
     smtpHelp: 'Nécessaire pour envoyer les invitations et les liens de réinitialisation.', host: 'Serveur', port: 'Port', secure: 'TLS implicite (port 465)',
-    smtpUser: 'Identifiant', smtpPassword: 'Mot de passe', smtpPasswordKept: 'Un mot de passe est enregistré. Laisse vide pour le garder.', from: 'Adresse d’expédition',
+    smtpUser: 'Identifiant', smtpPassword: 'Mot de passe', smtpPasswordKept: 'Un mot de passe est enregistré. Laisse vide pour le garder.', from: 'Adresse d’expédition', currentPassword: 'Ton mot de passe', currentPasswordHint: 'Requis pour modifier l’adresse publique ou le serveur SMTP.',
     fromHint: 'ex. Nial-Infra <nial-infra@exemple.com>', testTo: 'Envoyer un test à', test: 'Envoyer un e-mail de test', testSent: 'E-mail de test envoyé', saved: 'Réglages enregistrés',
     library: 'Catalogue d’équipements', libraryHelp: 'Les modèles ajoutés ici apparaissent dans la bibliothèque de tous les clients.', libraryAdd: 'Ajouter un modèle',
     libraryEmpty: 'Aucun modèle personnalisé pour le moment.', label: 'Nom dans la bibliothèque', units: 'Hauteur (U)', users: 'Utilisateurs',
