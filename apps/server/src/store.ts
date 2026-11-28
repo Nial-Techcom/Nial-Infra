@@ -66,7 +66,7 @@ export const users = {
     return (await db.query('DELETE FROM users WHERE id=$1', [id])).rowCount! > 0;
   },
   async setLocked(db: Db, id: string, locked: boolean) {
-    const r = (await db.query('UPDATE users SET locked_at=CASE WHEN $2 THEN COALESCE(locked_at, now()) ELSE NULL END WHERE id=$1 RETURNING *', [id, locked])).rows[0];
+    const r = (await db.query('UPDATE users SET locked_at=CASE WHEN $2 THEN COALESCE(locked_at, now()) ELSE NULL END, password_changed_at=CASE WHEN $2 THEN now() ELSE password_changed_at END WHERE id=$1 RETURNING *', [id, locked])).rows[0];
     if (!r) throw notFound('User');
     return mapUser(r);
   },
@@ -308,6 +308,7 @@ export const revisions = {
       links: t.links,
     };
     const r = await db.query('INSERT INTO revisions (client_id,author_id,note,snapshot) VALUES ($1,$2,$3,$4) RETURNING *', [clientId, authorId, note, JSON.stringify(snapshot)]);
+    await db.query('DELETE FROM revisions WHERE client_id=$1 AND id NOT IN (SELECT id FROM revisions WHERE client_id=$1 ORDER BY created_at DESC, id DESC LIMIT 100)', [clientId]);
     return mapRevision(r.rows[0]);
   },
   async getRaw(db: Db, id: string) { return (await db.query('SELECT * FROM revisions WHERE id=$1', [id])).rows[0] as Row | undefined; },

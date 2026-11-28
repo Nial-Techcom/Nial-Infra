@@ -7,6 +7,8 @@ const ipField = z
   .string()
   .trim()
   .refine((v) => parseIpCidr(v) !== null, 'Invalid IPv4 address (use 10.0.0.1 or 10.0.0.1/24)');
+/** Port / interface name: printable text only (no control or line-separator characters, which could inject lines into generated configs). */
+export const portText = (max = 50) => z.string().trim().min(1).max(max).refine((v) => !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v), 'Invalid characters');
 const optionalText = (max = 200) => z.string().trim().max(max).nullable().optional();
 
 export const loginSchema = z.object({
@@ -49,7 +51,7 @@ export const deviceBaseSchema = z.object({
   mgmtProtocols: z.array(z.enum(MGMT_PROTOCOLS as [string, ...string[]])).max(4).optional(),
   mgmtVlan: vlan.nullable().optional(),
   portCount: z.number().int().min(0).max(512).optional(),
-  portPrefix: z.string().trim().max(30).optional(),
+  portPrefix: z.string().trim().max(30).refine((v) => !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v), 'Invalid characters').optional(),
   rackId: z.string().min(1).nullable().optional(),
   rackPos: z.number().int().min(1).max(100).nullable().optional(),
   rackUnits: z.number().int().min(1).max(48).optional(),
@@ -63,9 +65,9 @@ export const deviceUpdateSchema = deviceBaseSchema.omit({ clientId: true }).part
 
 export const linkBaseSchema = z.object({
   sourceId: z.string().min(1),
-  sourcePort: z.string().trim().min(1).max(50),
+  sourcePort: portText(),
   destId: z.string().min(1),
-  destPort: z.string().trim().min(1).max(50),
+  destPort: portText(),
   mode: z.enum(['access', 'trunk']),
   medium: z.enum(LINK_MEDIA as [string, ...string[]]).optional(),
   nativeVlan: vlan.nullable().optional(),
@@ -97,6 +99,8 @@ export const inviteAcceptSchema = z.object({ token: tokenField });
 export const memberUpdateSchema = z.object({ role: z.enum(MEMBER_ROLES as [string, ...string[]]) });
 
 export const settingsUpdateSchema = z.object({
+  /** Required to change the public address or the SMTP server (re-authentication: these decide where reset links go). */
+  currentPassword: z.string().max(200).optional(),
   publicUrl: z.string().trim().max(200).refine((v) => v === '' || /^https?:\/\/[^\s/]+(\/.*)?$/.test(v), 'Must start with http:// or https://').optional(),
   allowRegistration: z.boolean().optional(),
   smtp: z
@@ -118,7 +122,7 @@ export const libraryItemSchema = z.object({
   type: z.enum(DEVICE_TYPES as [string, ...string[]]),
   model: z.string().trim().min(1).max(100),
   portCount: z.number().int().min(0).max(512),
-  portPrefix: z.string().trim().max(30),
+  portPrefix: z.string().trim().max(30).refine((v) => !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v), 'Invalid characters'),
   role: z.enum(DEVICE_ROLES as [string, ...string[]]).nullable().optional(),
   rackUnits: z.number().int().min(1).max(48).default(1),
 });

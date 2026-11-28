@@ -8,6 +8,21 @@ import * as store from './store';
 /** Test hook: lets the test-suite capture mails instead of opening a network connection. */
 export const mailerHooks = { createTransport: nodemailer.createTransport as (o: any) => { sendMail(m: any): Promise<unknown> } };
 
+/** Hosts the server itself must never be pointed at (loopback, link-local/cloud metadata, unspecified). LAN relays stay allowed. */
+export function forbiddenSmtpHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '0.0.0.0' || h === '::' || h === '::1' || /^127\./.test(h) || /^169\.254\./.test(h) || /^fe80:/.test(h) || /^::ffff:(127\.|169\.254\.)/.test(h);
+}
+
+/** What the caller may learn about an SMTP failure: never the remote banner or whether a port is open (the detail goes to the log). */
+export function smtpErrorText(e: unknown): string {
+  console.error('smtp failure:', (e as Error)?.message);
+  const code = (e as { code?: string })?.code;
+  if (code === 'EAUTH') return 'SMTP authentication failed: check the user name and password';
+  if (e instanceof HttpError) return e.message;
+  return 'SMTP error: could not send through this server (check host, port and encryption)';
+}
+
 export const smtpReady = (s: store.StoredSmtp) => !!s.host && !!s.from;
 export const baseUrl = (s: store.StoredSettings, cfg: Config) => (s.publicUrl || cfg.publicUrl || '').replace(/\/+$/, '');
 
@@ -28,7 +43,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 const wrap = (body: string) => `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#111">${body}<hr style="border:0;border-top:1px solid #ddd;margin:24px 0"><p style="color:#888;font-size:12px">Nial-Infra</p></div>`;
 const button = (href: string, label: string) => `<p><a href="${esc(href)}" style="background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">${esc(label)}</a></p><p style="font-size:12px;color:#666;word-break:break-all">${esc(href)}</p>`;
 
-const clean = (v: string) => v.replace(/[\r\n\u2028\u2029]+/g, ' '); // never let a name inject mail headers
+const clean = (v: string) => v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 120); // never let a name inject mail headers or make a huge subject
 
 export function inviteMail(rawClientName: string, role: string, link: string, rawInviter?: string | null) {
   const clientName = clean(rawClientName);
