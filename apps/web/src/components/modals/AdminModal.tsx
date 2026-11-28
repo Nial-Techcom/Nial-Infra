@@ -14,6 +14,7 @@ function General() {
   const { t } = useTranslation();
   const [s, setS] = useState<AdminSettings | null>(null);
   const [pw, setPw] = useState('');
+  const [curPw, setCurPw] = useState('');
   const [clearPw, setClearPw] = useState(false);
   const [testTo, setTestTo] = useState('');
   const [busy, setBusy] = useState(false);
@@ -26,8 +27,8 @@ function General() {
     setBusy(true);
     try {
       const { hasPassword: _h, ...smtp } = s.smtp;
-      const r = await api.admin.updateSettings({ publicUrl: s.publicUrl, allowRegistration: s.allowRegistration, smtp: { ...smtp, ...(clearPw ? { password: '' } : pw ? { password: pw } : {}) } });
-      setS(r); setPw(''); setClearPw(false);
+      const r = await api.admin.updateSettings({ ...(curPw ? { currentPassword: curPw } : {}), publicUrl: s.publicUrl, allowRegistration: s.allowRegistration, smtp: { ...smtp, ...(clearPw ? { password: '' } : pw ? { password: pw } : {}) } });
+      setS(r); setCurPw(''); setPw(''); setClearPw(false);
       useUi.getState().toast(t('admin.saved'));
     } catch (e) { toastErr(e, t); } finally { setBusy(false); }
   }
@@ -57,6 +58,7 @@ function General() {
           </Field>
         </div>
         {s.smtp.hasPassword && <label className="flex items-center gap-2 text-xs text-mute"><input type="checkbox" checked={clearPw} onChange={(e) => setClearPw(e.target.checked)} />{t('common.delete')} : {t('admin.smtpPassword')}</label>}
+        <Field label={t('admin.currentPassword')} hint={t('admin.currentPasswordHint')}><input className="nf-input" type="password" autoComplete="current-password" value={curPw} onChange={(e) => setCurPw(e.target.value)} /></Field>
         <Field label={t('admin.from')} hint={t('admin.fromHint')}><input className="nf-input" value={s.smtp.from} onChange={(e) => setSmtp({ from: e.target.value })} /></Field>
         <div className="flex items-end gap-2">
           <Field label={t('admin.testTo')} className="flex-1"><input className="nf-input" type="email" value={testTo} onChange={(e) => setTestTo(e.target.value)} /></Field>

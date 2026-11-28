@@ -190,7 +190,8 @@ describe('.shmnlt import/export and revisions', () => {
     await c.api.put(`${B}/devices/${sw1}`).set(c.as(c.tokens.tech)).send({ name: 'RENAMED' });
     expect((await c.api.get(`${B}/clients/${clientId}/topology`).set(c.as(c.tokens.tech))).body.devices.some((d: any) => d.id === sw2)).toBe(false);
     expect((await c.api.post(`${B}/revisions/${rev.id}/restore`).set(c.as(c.tokens.viewer))).status).toBe(403);
-    expect((await c.api.post(`${B}/revisions/${rev.id}/restore`).set(c.as(c.tokens.tech))).status).toBe(200);
+    expect((await c.api.post(`${B}/revisions/${rev.id}/restore`).set(c.as(c.tokens.tech))).status).toBe(403); // only the owner restores
+    expect((await c.api.post(`${B}/revisions/${rev.id}/restore`).set(c.as(c.tokens.admin))).status).toBe(200);
     const topo = (await c.api.get(`${B}/clients/${clientId}/topology`).set(c.as(c.tokens.tech))).body;
     expect(topo.devices.find((d: any) => d.id === sw2)).toBeTruthy();
     expect(topo.devices.find((d: any) => d.id === sw1).name).toBe('SW-1');
@@ -198,7 +199,7 @@ describe('.shmnlt import/export and revisions', () => {
     const list = (await c.api.get(`${B}/clients/${clientId}/revisions`).set(c.as(c.tokens.viewer))).body.revisions;
     expect(list.length).toBeGreaterThanOrEqual(2);
     expect(list.some((r: any) => r.note.includes('Automatic backup'))).toBe(true);
-    expect(list[0].authorName).toBe('technician');
+    expect(list[0].authorName).toBe('admin');
   });
 });
 
@@ -266,14 +267,14 @@ describe('accounts, invitations and password reset', () => {
   });
 
   it('keeps the SMTP password encrypted and never returns it', async () => {
-    const r = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ publicUrl: 'https://nf.example.com/', smtp: { host: 'smtp.test', port: 587, secure: false, user: 'u', password: 'smtp-secret', from: 'Nial-Infra <no-reply@test.io>' } });
+    const r = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ currentPassword: 'password123', publicUrl: 'https://nf.example.com/', smtp: { host: 'smtp.test', port: 587, secure: false, user: 'u', password: 'smtp-secret', from: 'Nial-Infra <no-reply@test.io>' } });
     expect(r.body.smtp).toMatchObject({ host: 'smtp.test', hasPassword: true });
     expect(r.body.publicUrl).toBe('https://nf.example.com');
     expect(JSON.stringify(r.body)).not.toContain('smtp-secret');
     const raw = (await c.pool.query("SELECT value FROM app_settings WHERE key='smtp'")).rows[0].value;
     expect(JSON.stringify(raw)).not.toContain('smtp-secret');
     // omitting the password keeps it
-    const r2 = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ smtp: { host: 'smtp.test', port: 465, secure: true, user: 'u', from: 'Nial-Infra <no-reply@test.io>' } });
+    const r2 = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ currentPassword: 'password123', smtp: { host: 'smtp.test', port: 465, secure: true, user: 'u', from: 'Nial-Infra <no-reply@test.io>' } });
     expect(r2.body.smtp).toMatchObject({ port: 465, hasPassword: true });
     expect((await c.api.get(`${B}/auth/config`)).body.emailEnabled).toBe(true);
     expect((await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.tech)).send({ allowRegistration: true })).status).toBe(403);
@@ -285,7 +286,8 @@ describe('accounts, invitations and password reset', () => {
     mailerHooks.createTransport = () => ({ sendMail: async () => { throw new Error('connect ECONNREFUSED'); } });
     const bad = await c.api.post(`${B}/admin/settings/smtp-test`).set(c.as(c.tokens.admin)).send({ to: 'me@test.io' });
     expect(bad.status).toBe(400);
-    expect(bad.body.error).toContain('ECONNREFUSED');
+    expect(bad.body.error).toContain('SMTP error');
+    expect(bad.body.error).not.toContain('ECONNREFUSED'); // the remote detail never reaches the caller
     mailerHooks.createTransport = () => ({ sendMail: async (m: any) => { sent.push(m); } });
   });
 
@@ -437,7 +439,7 @@ describe('racks and cable media', () => {
     const after = (await c.api.get(`${B}/clients/${clientId}/topology`).set(c.as(c.tokens.tech))).body;
     expect(after.racks).toHaveLength(0);
     expect(after.devices.find((d: any) => d.id === a).rackId).toBeNull();
-    await c.api.post(`${B}/revisions/${rev.id}/restore`).set(c.as(c.tokens.tech));
+    await c.api.post(`${B}/revisions/${rev.id}/restore`).set(c.as(c.tokens.admin));
     const back = (await c.api.get(`${B}/clients/${clientId}/topology`).set(c.as(c.tokens.tech))).body;
     expect(back.racks).toHaveLength(1);
     expect(back.devices.find((d: any) => d.id === a)).toMatchObject({ rackPos: 3, rackUnits: 2 });
