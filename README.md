@@ -43,7 +43,7 @@ Une seule API, trois clients qui partagent le même moteur de validation, les m�
 - **Vue Baies** (rack 42 U, placement par glisser-déposer, câbles vers une autre baie signalés) et **vue Schéma** : mêmes données, deux affichages
 - Historique des versions avec restauration
 - Comptes : création de compte (tout nouvel inscrit est un **utilisateur normal** avec son propre espace), **mot de passe oublié** ; l'admin ne voit que nom + e-mail, peut **envoyer un lien de réinitialisation** et **verrouiller / déverrouiller** un compte
-- **Clients personnels et partage** : chaque utilisateur crée ses clients et peut les **partager par e-mail** avec le droit *Peut modifier* ou *Lecture seule* ; la personne invitée reçoit un e-mail et le client est ajouté à ses données une fois accepté
+- **Clients privés et partage** : chaque utilisateur (admin compris) ne voit que ses propres clients ; il les crée et peut les **partager par e-mail** avec le droit *Peut modifier* ou *Lecture seule* ; la personne invitée reçoit un e-mail et le client est ajouté à ses données une fois accepté
 - Rôles : **Admin** (tout, SMTP, catalogue d'équipements), **Technicien** / **Lecteur** **par client**
 - Interface FR/EN, thème clair/sombre
 
@@ -101,3 +101,8 @@ Mots de passe hachés (bcrypt), JWT (révoqués après un reset de mot de passe)
 
 contact@nial-tech.com · Licence MIT (voir `LICENSE`).
 Spec technique d'origine : `legacy-prototype/README-spec-original.md`.
+
+### Réglages de sécurité (1.6.0)
+
+- `LOCK_MAIL_SETTINGS=1` (dans `.env`) : une fois SMTP et adresse publique configurés, ils ne peuvent plus être modifiés depuis l'interface.
+- `apps/web/trusted-proxies.conf` : liste des proxys autorisés à indiquer l'adresse réelle du visiteur. Par défaut toutes les adresses privées ; si d'autres appareils partagent ton réseau, monte ta propre version avec seulement l'IP de ton proxy (`./trusted-proxies.conf:/etc/nginx/trusted-proxies.conf:ro` sur le service `web`).
