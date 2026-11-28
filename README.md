@@ -101,3 +101,8 @@ Mots de passe hachés (bcrypt), JWT (révoqués après un reset de mot de passe)
 
 contact@nial-tech.com · Licence MIT (voir `LICENSE`).
 Spec technique d'origine : `legacy-prototype/README-spec-original.md`.
+
+### Réglages de sécurité (1.6.0)
+
+- `LOCK_MAIL_SETTINGS=1` (dans `.env`) : une fois SMTP et adresse publique configurés, ils ne peuvent plus être modifiés depuis l'interface.
+- `apps/web/trusted-proxies.conf` : liste des proxys autorisés à indiquer l'adresse réelle du visiteur. Par défaut toutes les adresses privées ; si d'autres appareils partagent ton réseau, monte ta propre version avec seulement l'IP de ton proxy (`./trusted-proxies.conf:/etc/nginx/trusted-proxies.conf:ro` sur le service `web`).

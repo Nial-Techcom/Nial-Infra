@@ -59,7 +59,7 @@ function sanitizeName(s: string): string {
   return s.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '') || 'device';
 }
 function sanitizeDesc(s: string): string {
-  return s.replace(/[\r\n]+/g, ' ').trim();
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
 }
 
 function ciscoLike(vendor: 'cisco' | 'arista', d: CfgDevice, ports: PortConfig[]): string[] {
@@ -75,7 +75,7 @@ function ciscoLike(vendor: 'cisco' | 'arista', d: CfgDevice, ports: PortConfig[]
     if (d.mgmtGateway) L.push(vendor === 'cisco' ? `ip default-gateway ${d.mgmtGateway}` : `ip route 0.0.0.0/0 ${d.mgmtGateway}`, '!');
   }
   for (const p of ports) {
-    L.push(`interface ${p.port}`, ` description ${sanitizeDesc(`-> ${p.remoteName} ${p.remotePort}`)}`);
+    L.push(`interface ${sanitizeDesc(p.port)}`, ` description ${sanitizeDesc(`-> ${p.remoteName} ${p.remotePort}`)}`);
     if (isSwitchLike(d)) {
       if (p.mode === 'access') {
         L.push(' switchport mode access');
@@ -109,7 +109,7 @@ function huawei(d: CfgDevice, ports: PortConfig[]): string[] {
     if (d.mgmtGateway) L.push(`ip route-static 0.0.0.0 0.0.0.0 ${d.mgmtGateway}`, '#');
   }
   for (const p of ports) {
-    L.push(`interface ${p.port}`, ` description ${sanitizeDesc(`-> ${p.remoteName} ${p.remotePort}`)}`);
+    L.push(`interface ${sanitizeDesc(p.port)}`, ` description ${sanitizeDesc(`-> ${p.remoteName} ${p.remotePort}`)}`);
     if (isSwitchLike(d)) {
       if (p.mode === 'access') {
         L.push(' port link-type access');
@@ -140,7 +140,16 @@ export function generateDeviceConfig(vendor: Vendor, device: CfgDevice, devices:
 export function generateClientConfig(vendor: Vendor, devices: CfgDevice[], links: CfgLink[]): string {
   const comment = vendor === 'huawei' ? '#' : '!';
   const targets = devices.filter((d) => d.type !== 'client' && d.type !== 'server');
+  // Index links per device (a client has up to thousands of both: never scan every link for every device).
+  const byId = new Map(devices.map((d) => [d.id, d]));
+  const linksOf = new Map<string, CfgLink[]>();
+  for (const l of links) for (const id of new Set([l.sourceId, l.destId])) (linksOf.get(id) ?? linksOf.set(id, []).get(id)!).push(l);
   return targets
-    .map((d) => `${comment} ===== ${sanitizeDesc(d.name)} =====\n${generateDeviceConfig(vendor, d, devices, links)}`)
+    .map((d) => {
+      const mine = linksOf.get(d.id) ?? [];
+      const scope = new Map<string, CfgDevice>([[d.id, d]]);
+      for (const l of mine) for (const id of [l.sourceId, l.destId]) { const o = byId.get(id); if (o) scope.set(id, o); }
+      return `${comment} ===== ${sanitizeDesc(d.name)} =====\n${generateDeviceConfig(vendor, d, [...scope.values()], mine)}`;
+    })
     .join('\n');
 }
