@@ -4,6 +4,24 @@
 
 Ouvre un *Security advisory* privé sur GitHub (onglet **Security → Report a vulnerability**) plutôt qu'une issue publique. Merci de ne pas publier la faille avant qu'elle soit corrigée.
 
+## Audit de sécurité — version 1.6.0 (28 novembre 2026)
+
+Seconde passe indépendante (relecture adverse de tout le code, sans connaître les correctifs précédents). Neuf points confirmés, tous corrigés, avec tests de non-régression (`apps/server/test/hardening.test.ts`).
+
+| # | Faille | Correctif |
+|---|--------|-----------|
+| 1 | Un admin (ou une session admin volée) pouvait rediriger les liens de réinitialisation en changeant l'adresse publique / le SMTP | Mot de passe exigé, hôtes locaux refusés, journal `mail_settings_changed`, e-mail aux autres admins, option `LOCK_MAIL_SETTINGS` |
+| 2 | Pas de plafond de taille / de concurrence (déni de service par un compte) | Quotas par client, 4 opérations lourdes simultanées max, limiteur par utilisateur, config indexée |
+| 3 | Caractères de contrôle dans les noms de ports → lignes injectées dans la config exportée | Refusés à la saisie et à l'import, nettoyés à l'export |
+| 4 | Le test SMTP renvoyait le message brut du serveur distant (sondage de ports) | Message générique, détail dans le journal |
+| 5 | Invitations : pas de plafond global, expéditeur peu identifiable | 300/jour au total, nom + e-mail de l'expéditeur, noms nettoyés et tronqués |
+| 6 | Course sur « dernier admin » | Verrou transactionnel |
+| 7 | Un éditeur pouvait créer des sites par import et restaurer une révision | Réservé au propriétaire |
+| 8 | Proxys de confiance nginx trop larges pour un LAN partagé | `trusted-proxies.conf` configurable |
+| 9 | Un compte verrouillé retrouvait son ancienne session au déverrouillage | Verrouiller invalide les jetons |
+
+Limites honnêtes : aucun logiciel n'est « sans faille » prouvée ; l'administrateur du serveur reste de confiance (il peut lire la base et la configuration). Risques acceptés inchangés : inscription ouverte sans vérification d'e-mail (désactivable), alertes npm des outils de build Expo, jeton de session en localStorage.
+
 ## Audit de sécurité — version 1.5.0 (19 novembre 2026)
 
 Cet audit porte sur ce que les versions 1.2 à 1.4 ont ajouté : **clients personnels, partage par e-mail, comptes, verrouillage**. Méthode : revue du code, balayage automatique de **chaque route** de l'API (authentification + garde d'accès + niveau lecture/écriture), `npm audit`, tests d'attaque (`apps/server/test/sharing.test.ts`, `accounts.test.ts`) et essai réel dans un navigateur.

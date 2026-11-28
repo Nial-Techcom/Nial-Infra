@@ -11,7 +11,7 @@ let alice = '', bob = '', clientId = '', inviteToken = '';
 beforeAll(async () => {
   c = await setupApp();
   mailerHooks.createTransport = () => ({ sendMail: async (m: any) => { sent.push(m); } });
-  const st = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ publicUrl: 'https://nf.example.com/', smtp: { host: 'smtp.test', port: 587, secure: false, user: 'u', password: 'smtp-secret', from: 'Nial-Infra <no-reply@test.io>' } });
+  const st = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ currentPassword: 'password123', publicUrl: 'https://nf.example.com/', smtp: { host: 'smtp.test', port: 587, secure: false, user: 'u', password: 'smtp-secret', from: 'Nial-Infra <no-reply@test.io>' } });
   expect(st.status).toBe(200);
   const reg = async (email: string, name: string) => (await c.api.post(`${B}/auth/register`).send({ email, name, password: 'longpassword' })).body.token as string;
   alice = await reg('alice@test.io', 'Alice');
@@ -54,7 +54,7 @@ describe('every user owns and shares their own clients', () => {
     const m = sent[sent.length - 1]!;
     expect(m.to).toBe('bob@test.io');
     expect(m.subject).toContain('Alice');
-    expect(m.text).toContain('Alice vous invite');
+    expect(m.text).toContain('Alice <alice@test.io> vous invite');
     expect(m.text).toContain('lecture seule');
     inviteToken = m.text.match(/invite=([\w-]+)/)![1]!;
     const pv = (await c.api.get(`${B}/invitations/preview?token=${inviteToken}`)).body;
