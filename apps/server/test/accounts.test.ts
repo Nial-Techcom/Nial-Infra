@@ -53,12 +53,15 @@ describe('plain users and the admin\'s limited view of accounts', () => {
     expect(sent.length).toBe(n);
     expect((await c.api.post(`${B}/users/${uid}/unlock`).set(c.as(c.tokens.admin))).body.user.locked).toBe(false);
     expect((await c.api.post(`${B}/auth/login`).send({ email: 'sam@test.io', password: 'longpassword' })).status).toBe(200);
+    // the session that was cut stays dead after unlocking: signing in again is required
+    expect((await c.api.get(`${B}/clients`).set(c.as(utoken))).status).toBe(401);
+    utoken = await c.login('sam@test.io', 'longpassword');
     expect((await c.api.get(`${B}/clients`).set(c.as(utoken))).status).toBe(200);
   });
 
   it('sends a reset link by e-mail only (never shown to the admin)', async () => {
     expect((await c.api.post(`${B}/users/${uid}/send-reset`).set(c.as(c.tokens.admin))).status).toBe(400); // no SMTP yet
-    const put = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ publicUrl: 'https://nf.example.com/', smtp: { host: 'smtp.test', port: 587, secure: false, user: 'u', password: 'smtp-secret', from: 'Nial-Infra <no-reply@test.io>' } });
+    const put = await c.api.put(`${B}/admin/settings`).set(c.as(c.tokens.admin)).send({ currentPassword: 'password123', publicUrl: 'https://nf.example.com/', smtp: { host: 'smtp.test', port: 587, secure: false, user: 'u', password: 'smtp-secret', from: 'Nial-Infra <no-reply@test.io>' } });
     expect(put.status).toBe(200);
     const r = await c.api.post(`${B}/users/${uid}/send-reset`).set(c.as(c.tokens.admin));
     expect(r.status).toBe(200);

@@ -94,7 +94,7 @@ export function createApi(opts: ApiOptions) {
     admin: {
       settings: () => json<AdminSettings>('GET', '/admin/settings'),
       updateSettings: (s: {
-        publicUrl?: string; allowRegistration?: boolean;
+        publicUrl?: string; allowRegistration?: boolean; currentPassword?: string;
         smtp?: { host: string; port: number; secure: boolean; user: string; password?: string; from: string };
       }) => json<AdminSettings>('PUT', '/admin/settings', s),
       testSmtp: (to: string) => json<{ success: true }>('POST', '/admin/settings/smtp-test', { to }),
