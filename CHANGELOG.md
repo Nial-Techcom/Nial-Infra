@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.6.0 — 2026-11-28 — deuxième passe de sécurité
+
+Aucune fonction ne change : le site s'utilise exactement pareil. Seules des protections ont été ajoutées.
+
+- **Réglages e-mail protégés** : changer l'adresse publique ou le serveur SMTP demande maintenant **ton mot de passe** (champ « Ton mot de passe » dans Administration → Général), est refusé pour les hôtes locaux (127.x, 169.254.x…), est journalisé et **prévient les autres administrateurs** par e-mail. Option `LOCK_MAIL_SETTINGS=1` pour les verrouiller complètement une fois configurés.
+- **Quotas par client** (5000 équipements, 20 000 liaisons, 500 baies, 500 sites), au plus 4 imports/exports/validations simultanés, 20 par minute et par utilisateur, 100 révisions conservées par client.
+- **Noms de ports** : caractères de contrôle refusés (impossible d'injecter des lignes dans une config exportée) et export de configuration plus rapide sur les gros clients.
+- **Erreurs SMTP** : le test d'envoi n'expose plus le détail technique du serveur distant.
+- **Invitations** : plafond global de 300/jour, le mail indique le nom **et l'e-mail** de la personne qui partage.
+- **Dernier administrateur** : deux suppressions simultanées ne peuvent plus supprimer tous les admins. **Verrouiller** un compte coupe aussi définitivement ses anciennes sessions.
+- **Rôles** : un technicien qui importe un fichier ne crée plus de sites (propriétaire seulement) ; **restaurer une révision** est réservé au propriétaire.
+- **nginx** : liste des proxys de confiance dans `trusted-proxies.conf` (par défaut : adresses privées, donc rien à changer ; à restreindre à ton proxy si d'autres appareils partagent ton réseau).
+
 ## 1.5.0 — 2026-11-19 — clients privés et audit de sécurité
 
 - **Chaque personne a ses propres clients, pas de clients communs** : plus personne, **administrateurs compris**, ne voit un client qu'il n'a pas créé ou qu'on ne lui a pas partagé. Les administrateurs gèrent les comptes, le SMTP, le catalogue et la licence, pas les données des clients. Les clients d'avant la 1.3 sont attribués à l'admin le plus ancien (migration `005`) ; supprimer un compte transmet ses clients partagés à un membre éditeur, sinon les supprime.
