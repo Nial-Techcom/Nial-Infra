@@ -102,6 +102,35 @@ describe('licensing', () => {
     await again.beat(); expect(again.link().maintenance).toBe(true);
   });
 
+  it('runs without the licence server when Nial-Tech allows it, across restarts, until it is taken back', async () => {
+    let up = true, independent: unknown = true;
+    const fake = (async (u: string, init: any) => {
+      if (!up) throw new Error('offline');
+      const b = JSON.parse(init.body);
+      return Response.json(u.endsWith('/status') ? signStatus({ nonce: b.nonce, notice: null, independent }) : signCheck({ lid: b.licenseId, status: 'active', installationId: b.installationId, nonce: b.nonce, checkedAt: new Date().toISOString() }));
+    }) as unknown as typeof fetch;
+    const { api, h, license, pool, cfg } = await boot({ LICENSE_SERVER_URL: 'https://lic.example' }, fake);
+    const id = (await api.get('/api/v1/license').set(h)).body.license.installationId;
+    await api.post('/api/v1/license').set(h).send({ license: licence(id) });
+    await license.beat(); up = false;
+    const long = async (l: LicenseService) => { (l as any).lastContact = Date.now() - 2000 * H; for (let i = 0; i < 4; i++) await l.beat(); };
+    await pool.query("UPDATE app_settings SET value = jsonb_set(value,'{verifiedAt}', to_jsonb($1::text)) WHERE key='license'", [new Date(Date.now() - 2000 * H).toISOString()]);
+    (license as any).cache = null;
+    await long(license);
+    expect((await api.get('/api/v1/license/status')).body).toMatchObject({ state: 'licensed', link: { state: 'lost', independent: true, maintenance: false } });
+    expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
+    const again = new LicenseService(pool, cfg, fake); await again.init(); await long(again);
+    expect(again.link()).toMatchObject({ independent: true, maintenance: false });
+    // taken back: the licence is confirmed again at once and 72 h start over
+    up = true; independent = false; await again.beat();
+    expect(again.link()).toMatchObject({ state: 'connected', independent: false }); expect((await again.status()).state).toBe('licensed');
+    up = false; for (let i = 0; i < 4; i++) await again.beat();
+    expect(again.link().maintenance).toBe(false);
+    await long(again); expect(again.link().maintenance).toBe(true);
+    // only a real "true" counts
+    up = true; independent = 'yes'; await again.beat(); expect(again.link().independent).toBe(false);
+  });
+
   it('keeps the license endpoints admin-only', async () => {
     const { api } = await boot();
     expect((await api.get('/api/v1/license')).status).toBe(401);

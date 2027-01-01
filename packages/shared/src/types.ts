@@ -219,7 +219,7 @@ export type LicenseBlockReason = 'license_expired' | 'revoked' | 'unverified' | 
 
 /** Public, minimal licence state (anyone can read it, so every app can show the maintenance screen and the message). */
 /** Times are in ms. maintenanceAt: when the service stops if the licence server stays unreachable. */
-export interface LicenseLink { state: 'unknown' | 'connected' | 'lost'; lastContactAt: number; maintenanceAt: number; maintenance: boolean }
+export interface LicenseLink { state: 'unknown' | 'connected' | 'lost'; lastContactAt: number; maintenanceAt: number; maintenance: boolean; /** allowed by Nial-Tech to run without the licence server */ independent: boolean }
 /** Message published by the licence server for every server. Plain text. */
 export interface Notice { id: string; level: 'info' | 'maintenance'; title: string; message: string }
 

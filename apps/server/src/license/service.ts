@@ -36,6 +36,8 @@ export class LicenseService {
   private failures = 0;
   private contacted = false;
   private notice: Notice | null = null;
+  /** Set by Nial-Tech through the signed contact and remembered: no maintenance and no online confirmation needed until it is taken back. */
+  private independent = false;
 
   constructor(private pool: Pool, private cfg: Config, private fetchImpl: typeof fetch = fetch) {
     this.key = publicKeyFrom(cfg.licensePublicKey);
@@ -46,7 +48,9 @@ export class LicenseService {
     const fresh: Stored = { installationId: randomUUID(), token: null, verifiedAt: null, revoked: false };
     await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license',$1) ON CONFLICT (key) DO NOTHING", [JSON.stringify(fresh)]);
     await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license_link',$1) ON CONFLICT (key) DO NOTHING", [JSON.stringify({ lastContactAt: Date.now() })]);
-    const at = (await this.pool.query("SELECT value FROM app_settings WHERE key='license_link'")).rows[0]?.value?.lastContactAt;
+    const link = (await this.pool.query("SELECT value FROM app_settings WHERE key='license_link'")).rows[0]?.value as { lastContactAt?: unknown; independent?: unknown } | undefined;
+    const at = link?.lastContactAt;
+    this.independent = link?.independent === true;
     if (typeof at === 'number' && at > 0) this.lastContact = Math.min(at, Date.now()); // the clock may have been set back
   }
 
@@ -72,9 +76,10 @@ export class LicenseService {
     const info = { id: p.lid, customer: p.customer, email: p.email, expiresAt: p.expiresAt };
     if (s.revoked) return free('revoked', info);
     if (p.expiresAt && Date.parse(p.expiresAt) < now) return free('license_expired', info);
+    const online = this.cfg.licenseServerUrl && !this.independent;
     const graceEnds = (s.verifiedAt ? Date.parse(s.verifiedAt) : now) + this.cfg.licenseGraceDays * DAY;
-    if (this.cfg.licenseServerUrl && now > graceEnds) return free('unverified', info);
-    const ends = [p.expiresAt ? Date.parse(p.expiresAt) : Infinity, this.cfg.licenseServerUrl ? graceEnds : Infinity];
+    if (online && now > graceEnds) return free('unverified', info);
+    const ends = [p.expiresAt ? Date.parse(p.expiresAt) : Infinity, online ? graceEnds : Infinity];
     const next = Math.min(...ends);
     return { ...base, state: 'licensed', license: info, daysLeft: Number.isFinite(next) ? Math.max(0, Math.ceil((next - now) / DAY)) : null };
   }
@@ -96,7 +101,8 @@ export class LicenseService {
     const maintenanceAt = this.lastContact + MAINTENANCE_AFTER_MS;
     return {
       state: this.failures > 0 ? 'lost' : this.contacted ? 'connected' : 'unknown',
-      lastContactAt: this.lastContact, maintenanceAt, maintenance: this.failures >= MIN_FAILURES && Date.now() >= maintenanceAt,
+      lastContactAt: this.lastContact, maintenanceAt, independent: this.independent,
+      maintenance: !this.independent && this.failures >= MIN_FAILURES && Date.now() >= maintenanceAt,
     };
   }
   currentNotice(): Notice | null { return this.notice; }
@@ -104,7 +110,7 @@ export class LicenseService {
   /** Regular contact, with or without a licence. Only the version is sent. Returns the delay before the next one. */
   async beat(): Promise<number> {
     const nonce = randomBytes(16).toString('hex'), before = this.link();
-    let problem = 'LICENSE_SERVER_URL is empty';
+    let problem = 'LICENSE_SERVER_URL is empty', independent = this.independent;
     try {
       if (this.cfg.licenseServerUrl) {
         const res = await this.fetchImpl(`${this.cfg.licenseServerUrl}/api/v1/status`, {
@@ -112,14 +118,18 @@ export class LicenseService {
         });
         const a = parseStatus((await res.json().catch(() => null)) as Parameters<typeof parseStatus>[0], this.key);
         problem = a && a.nonce === nonce ? '' : `unexpected answer (${res.status})`;
-        if (!problem) this.notice = readNotice(a!.notice);
+        if (!problem) { this.notice = readNotice(a!.notice); independent = a!.independent === true; }
       }
     } catch (e) { problem = e instanceof Error ? ((e as { cause?: { code?: string } }).cause?.code ?? e.message) : String(e); }
     if (problem) this.failures++;
     else {
+      const back = this.independent && !independent;
+      if (independent !== this.independent) { this.independent = independent; this.cache = null; console.log(independent ? 'Independent mode: no maintenance without the licence server' : 'Independent mode over'); }
       this.failures = 0; this.contacted = true; this.lastContact = Date.now();
-      await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license_link',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ lastContactAt: this.lastContact })])
+      await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license_link',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ lastContactAt: this.lastContact, independent })])
         .catch((e) => console.warn('Licence contact date not saved:', e instanceof Error ? e.message : e));
+      // The licence may have gone unconfirmed for long: confirm it now rather than lose it until the next 6 h check.
+      if (back) await this.checkOnline().catch(() => undefined);
     }
     const after = this.link();
     if (after.state !== before.state) console.log(problem ? `Licence server unreachable: ${problem}` : 'Licence server connected');

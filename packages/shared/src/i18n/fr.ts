@@ -137,7 +137,7 @@ export const fr: Translation = {
     tab: 'Licence', title: 'Licence', free: 'Sans licence', licensed: 'Sous licence',
     freeHelp: 'Tout ce qui existe reste utilisable et modifiable. Une licence est nécessaire pour ajouter des équipements, créer des types de matériel et avoir plus d’un client par utilisateur.',
     needed: 'Licence requise pour cette action. Demande à un administrateur d’en installer une (Administration → Licence).',
-    link: 'Serveur de licences', link_connected: 'connecté', link_lost: 'injoignable', link_unknown: 'vérification…', lastContact: 'Dernier contact',
+    link: 'Serveur de licences', link_connected: 'connecté', link_lost: 'injoignable', link_unknown: 'vérification…', lastContact: 'Dernier contact', independent: 'Mode autonome : ce serveur continue de fonctionner même sans le serveur de licences.',
     lostBanner: 'Serveur de licences injoignable. Sans retour de la liaison, maintenance le {{date}}.',
     maintTitle: 'Service en maintenance', maintBody: 'Ce serveur n’a pas pu joindre le serveur de licences depuis 72 heures. Tes données sont intactes et tout reprendra automatiquement à son retour.',
     maintAdmin: 'Vérifie que ce serveur peut sortir en HTTPS vers le serveur de licences.', close: 'Compris',

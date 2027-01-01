@@ -49,6 +49,7 @@ export function LicensePanel({ onChange }: { onChange?: () => void }) {
             <span aria-hidden className={`inline-block h-2 w-2 rounded-full ${link.state === 'connected' ? 'bg-emerald-500' : link.state === 'lost' ? 'bg-crit' : 'bg-mute'}`} />
             <span>{t('license.link')} : <strong>{t(`license.link_${link.state}`)}</strong></span>
             <span className="text-xs text-mute">{t('license.lastContact')} : {new Date(link.lastContactAt).toLocaleString()}</span>
+            {link.independent && <span className="basis-full text-xs">{t('license.independent')}</span>}
           </p>
         )}
         <button className="nf-btn mt-2" disabled={busy} onClick={recheck}>{t('license.recheck')}</button>

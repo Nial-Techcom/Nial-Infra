@@ -55,7 +55,7 @@ export function parseCheck(answer: { payload?: unknown; sig?: unknown }, key: Ke
   try { return JSON.parse(Buffer.from(answer.payload, 'base64url').toString('utf8')) as CheckPayload; } catch { return null; }
 }
 
-export interface StatusPayload { nonce: string; notice: unknown }
+export interface StatusPayload { nonce: string; notice: unknown; independent?: unknown }
 /** Answer to the regular contact: signed, so neither a fake server nor a proxy error page counts as the licence server. */
 export function parseStatus(answer: { payload?: unknown; sig?: unknown } | null, key: KeyObject): StatusPayload | null {
   if (typeof answer?.payload !== 'string' || typeof answer?.sig !== 'string') return null;

@@ -23,6 +23,8 @@ Avec ou sans licence, le serveur contacte `LICENSE_SERVER_URL` (par défaut `htt
 
 **Après 72 h sans réponse, le service se met en maintenance**, même auto-hébergé : les apps affichent « Service en maintenance ». Les données restent intactes et tout reprend seul au retour de la liaison (ou tout de suite avec **Vérifier maintenant**). Autorise donc la sortie HTTPS vers ce domaine. Une variable vide équivaut à ne jamais joindre le serveur.
 
+**Mode autonome** : avant un arrêt prolongé du serveur de licences, Nial-Tech peut autoriser tous les serveurs à s'en passer. Chaque serveur reçoit ce réglage à son contact suivant, le garde en mémoire et ne passe plus en maintenance, jusqu'à ce que Nial-Tech le retire (les 72 h repartent alors de zéro). Les limites sans licence ne changent pas.
+
 Nial-Tech peut aussi afficher un message (maintenance, information) dans toutes les apps par cette liaison.
 
 La licence elle-même est confirmée toutes les 6 h ; sans confirmation pendant 30 jours, elle ne compte plus.

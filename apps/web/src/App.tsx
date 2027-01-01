@@ -31,7 +31,7 @@ function Workspace() {
   return (
     <div className="flex h-full flex-col">
       <Header />
-      {admin && lic?.link?.state === 'lost' && !lic.link.maintenance && (
+      {admin && lic?.link?.state === 'lost' && !lic.link.maintenance && !lic.link.independent && (
         <button className="bg-amber-500/15 px-3 py-1 text-center text-xs text-amber-200" onClick={() => useUi.getState().open({ kind: 'admin' })}>{t('license.lostBanner', { date: new Date(lic.link.maintenanceAt).toLocaleString() })}</button>
       )}
       <div className="relative flex min-h-0 flex-1">

@@ -135,7 +135,7 @@ export const en = {
     tab: 'Licence', title: 'Licence', free: 'No licence', licensed: 'Licensed',
     freeHelp: 'Everything that exists stays usable and editable. A licence is needed to add devices, create equipment types and own more than one client per user.',
     needed: 'This needs a licence. Ask an administrator to install one (Administration → Licence).',
-    link: 'Licence server', link_connected: 'connected', link_lost: 'unreachable', link_unknown: 'checking…', lastContact: 'Last contact',
+    link: 'Licence server', link_connected: 'connected', link_lost: 'unreachable', link_unknown: 'checking…', lastContact: 'Last contact', independent: 'Independent mode: this server keeps working even without the licence server.',
     lostBanner: 'Licence server unreachable. Unless it comes back, maintenance starts on {{date}}.',
     maintTitle: 'Service under maintenance', maintBody: 'This server has not been able to reach the licence server for 72 hours. Your data is untouched and everything resumes by itself when it is back.',
     maintAdmin: 'Check that this server can reach the licence server over HTTPS.', close: 'Got it',
