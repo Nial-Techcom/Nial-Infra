@@ -7,13 +7,10 @@ import { createPool, migrate } from '../src/db';
 import { LicenseService } from '../src/license/service';
 import * as store from '../src/store';
 import bcrypt from 'bcryptjs';
-import { KEY } from './helpers';
+import { b64, KEY, KP as kp, PUB, signLicense } from './helpers';
 
-const kp = generateKeyPairSync('ed25519');
-const PUB = kp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-const signLicense = (p: object) => { const body = `NIAL1.${b64(p)}`; return `${body}.${sign(null, Buffer.from(body), kp.privateKey).toString('base64url')}`; };
 const signCheck = (p: object) => { const payload = b64(p); return { payload, sig: sign(null, Buffer.from(`check.${payload}`), kp.privateKey).toString('base64url') }; };
+const signStatus = (p: object) => { const payload = b64(p); return { payload, sig: sign(null, Buffer.from(`status.${payload}`), kp.privateKey).toString('base64url') }; };
 
 async function boot(over: Record<string, string> = {}, fetchImpl?: typeof fetch) {
   const cfg = loadConfig({ NODE_ENV: 'test', DATABASE_URL: process.env.TEST_DATABASE_URL, JWT_SECRET: 'test-secret-test-secret-test-secret', ENCRYPTION_KEY: KEY, BCRYPT_ROUNDS: '4', LOGIN_RATE_LIMIT: '1000', LICENSE_PUBLIC_KEY: PUB, LICENSE_SERVER_URL: '', ...over } as NodeJS.ProcessEnv);
@@ -27,25 +24,82 @@ async function boot(over: Record<string, string> = {}, fetchImpl?: typeof fetch)
   const token = (await api.post('/api/v1/auth/login').send({ email: 'admin@test.io', password: 'password123' })).body.token as string;
   return { pool, api, license, cfg, h: { Authorization: `Bearer ${token}` } };
 }
-const expire = (pool: any, days: number) => pool.query("UPDATE app_settings SET value = jsonb_set(value,'{trialStartedAt}', to_jsonb($1::text)) WHERE key='license'", [new Date(Date.now() - days * 86_400_000).toISOString()]);
+const H = 3600_000;
+const licence = (id: string, over: object = {}) => signLicense({ lid: 'L1', customer: 'ACME', email: 'it@acme.io', issuedAt: new Date().toISOString(), expiresAt: null, installationId: id, ...over });
+const device = (clientId: string, name = 'SW1') => ({ clientId, name, type: 'switch', model: 'M', portCount: 8, portPrefix: 'Gi0/' });
+const TYPE = { label: 'X', type: 'switch', model: 'X1', portCount: 8, portPrefix: 'Gi0/', role: null, rackUnits: 1 };
 
 describe('licensing', () => {
-  it('starts a 14-day trial and works normally', async () => {
-    const { api, h } = await boot();
-    const st = (await api.get('/api/v1/license/status')).body;
-    expect(st).toMatchObject({ state: 'trial', daysLeft: 14 });
-    expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
+  it('works without a licence, for as long as you like, except adding devices, types and a second client', async () => {
+    const { api, h, pool } = await boot();
+    const post = (path: string, body: object) => api.post(`/api/v1${path}`).set(h).send(body);
+    expect((await api.get('/api/v1/license/status')).body).toMatchObject({ state: 'free', notice: null, link: { state: 'unknown', maintenance: false } });
+    const first = await post('/clients', { name: 'A' });
+    expect(first.status).toBe(201);
+    const clientId = first.body.client.id;
+    for (const [path, body] of [['/clients', { name: 'B' }], ['/devices', device(clientId)], ['/library', TYPE]] as const) {
+      const r = await post(path, body);
+      expect(r.status, path).toBe(402); expect(r.body.details.code).toBe('LICENSE_REQUIRED');
+    }
+    // the rest stays open, and so does what a licensed period left behind
+    expect((await post('/sites', { clientId, name: 'S' })).status).toBe(201);
+    expect((await post('/racks', { clientId, name: 'R', units: 42 })).status).toBe(201);
+    const row = await store.devices.create(pool, device(clientId) as any, Buffer.alloc(32, 7));
+    expect((await api.put(`/api/v1/devices/${row.id}`).set(h).send({ name: 'NEW' })).status).toBe(200);
+    const file = (await api.get(`/api/v1/clients/${clientId}/export`).set(h)).body;
+    expect((await post(`/clients/${clientId}/import`, file)).status).toBe(402); // not a way around the limit
+    expect((await api.delete(`/api/v1/devices/${row.id}`).set(h)).status).toBe(200);
+    // deleting the free client gives the place back
+    expect((await api.delete(`/api/v1/clients/${clientId}`).set(h)).status).toBe(200);
+    expect((await post('/clients', { name: 'C' })).status).toBe(201);
   });
 
-  it('blocks the API with 402 after the trial but keeps auth, health and licence reachable', async () => {
-    const { api, h, pool } = await boot();
-    await expire(pool, 15);
-    const r = await api.get('/api/v1/clients').set(h);
-    expect(r.status).toBe(402);
-    expect(r.body.code).toBe('LICENSE_REQUIRED');
+  it('gives only one free client to simultaneous requests', async () => {
+    const { api, h } = await boot();
+    const r = await Promise.all(['A', 'B', 'C', 'D'].map((name) => api.post('/api/v1/clients').set(h).send({ name })));
+    expect(r.map((x) => x.status).sort()).toEqual([201, 402, 402, 402]);
+  });
+
+  it('goes into maintenance after 72 h without the licence server, licensed or not, and resumes by itself', async () => {
+    let mode: 'ok' | 'down' | 'forged' | 'replay' = 'ok', old: unknown, sent: any;
+    const fake = (async (_u: string, init: any) => {
+      if (mode === 'down') throw new Error('offline');
+      sent = JSON.parse(init.body);
+      const a = mode === 'forged' ? { payload: b64({ nonce: sent.nonce, notice: null }), sig: 'AAAA' } : mode === 'replay' ? old : (old = signStatus({ nonce: sent.nonce, notice: { id: 'n1', level: 'info', title: 'T', message: 'M' } }));
+      return Response.json(a);
+    }) as unknown as typeof fetch;
+    const { api, h, license, pool, cfg } = await boot({ LICENSE_SERVER_URL: 'https://lic.example' }, fake);
+    const l = license as any, status = async () => (await api.get('/api/v1/license/status')).body;
+    expect(await license.beat()).toBe(5 * 60_000);
+    expect(Object.keys(sent).sort()).toEqual(['nonce', 'version']); // nothing else leaves the server
+    expect(await status()).toMatchObject({ link: { state: 'connected' }, notice: { title: 'T' } });
+
+    for (const m of ['down', 'forged', 'replay'] as const) {
+      mode = 'ok'; await license.beat(); mode = m;
+      l.lastContact = Date.now() - 71 * H;
+      for (let i = 0; i < 3; i++) expect(await license.beat()).toBe(60_000);
+      expect((await status()).link, m).toMatchObject({ state: 'lost', maintenance: false });
+      expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
+      l.lastContact = Date.now() - 73 * H;
+      const r = await api.get('/api/v1/clients').set(h);
+      expect(r.status, m).toBe(503); expect(r.body.code).toBe('MAINTENANCE');
+    }
+    const id = (await api.get('/api/v1/license').set(h)).body.license.installationId;
+    expect((await api.post('/api/v1/license').set(h).send({ license: licence(id) })).body.license.state).toBe('licensed');
+    expect((await api.get('/api/v1/clients').set(h)).status).toBe(503); // a licence does not lift it
     expect((await api.get('/api/v1/health')).status).toBe(200);
     expect((await api.get('/api/v1/auth/me').set(h)).status).toBe(200);
-    expect((await api.get('/api/v1/license').set(h)).body.license.state).toBe('blocked');
+    mode = 'ok';
+    await api.post('/api/v1/license/check').set(h); // "check now"
+    expect((await status()).link).toMatchObject({ state: 'connected', maintenance: false });
+    expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
+
+    // the date survives a restart, but one failure after days switched off is not enough
+    await pool.query("UPDATE app_settings SET value=$1 WHERE key='license_link'", [JSON.stringify({ lastContactAt: Date.now() - 100 * H })]);
+    mode = 'down';
+    const again = new LicenseService(pool, cfg, fake); await again.init();
+    await again.beat(); await again.beat(); expect(again.link().maintenance).toBe(false);
+    await again.beat(); expect(again.link().maintenance).toBe(true);
   });
 
   it('keeps the license endpoints admin-only', async () => {
@@ -55,14 +109,16 @@ describe('licensing', () => {
   });
 
   it('unlocks with a valid licence bound to the installation', async () => {
-    const { api, h, pool } = await boot();
-    await expire(pool, 30);
+    const { api, h } = await boot();
     const id = (await api.get('/api/v1/license').set(h)).body.license.installationId;
     const lic = signLicense({ lid: 'L1', customer: 'ACME', email: 'it@acme.io', issuedAt: new Date().toISOString(), expiresAt: null, installationId: id });
     const r = await api.post('/api/v1/license').set(h).send({ license: lic });
     expect(r.status).toBe(200);
     expect(r.body.license).toMatchObject({ state: 'licensed', license: { customer: 'ACME' } });
-    expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
+    for (const name of ['A', 'B']) expect((await api.post('/api/v1/clients').set(h).send({ name })).status).toBe(201);
+    const clientId = (await api.get('/api/v1/clients').set(h)).body.clients[0].id;
+    expect((await api.post('/api/v1/devices').set(h).send(device(clientId))).status).toBe(201);
+    expect((await api.post('/api/v1/library').set(h).send(TYPE)).status).toBe(201);
   });
 
   it('rejects forged, foreign and expired licences', async () => {
@@ -82,7 +138,7 @@ describe('licensing', () => {
     expect(p).toBeTruthy();
   });
 
-  it('blocks after a signed revocation from the licence server', async () => {
+  it('loses the licensed features after a signed revocation from the licence server', async () => {
     let status: 'active' | 'revoked' = 'active';
     const fake = (async (_u: string, init: any) => {
       const b = JSON.parse(init.body);
@@ -94,9 +150,9 @@ describe('licensing', () => {
     expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
     status = 'revoked';
     await license.checkOnline();
-    const r = await api.get('/api/v1/clients').set(h);
-    expect(r.status).toBe(402);
-    expect(r.body.reason).toBe('revoked');
+    expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
+    expect((await api.get('/api/v1/license/status')).body).toMatchObject({ state: 'free', reason: 'revoked' });
+    expect((await api.post('/api/v1/library').set(h).send(TYPE)).status).toBe(402);
   });
 
   it('ignores unsigned answers and tolerates an unreachable licence server (grace period)', async () => {
@@ -106,11 +162,9 @@ describe('licensing', () => {
     await api.post('/api/v1/license').set(h).send({ license: signLicense({ lid: 'L2', customer: 'C', email: 'c@c.io', issuedAt: new Date().toISOString(), expiresAt: null, installationId: id }) });
     await license.checkOnline();
     expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
-    // no confirmation for longer than the grace period -> blocked
+    // no confirmation for longer than the grace period -> the licence stops counting
     await pool.query("UPDATE app_settings SET value = jsonb_set(value,'{verifiedAt}', to_jsonb($1::text)) WHERE key='license'", [new Date(Date.now() - 31 * 86_400_000).toISOString()]);
     (license as any).cache = null;
-    const r = await api.get('/api/v1/clients').set(h);
-    expect(r.status).toBe(402);
-    expect(r.body.reason).toBe('unverified');
+    expect((await api.get('/api/v1/license/status')).body).toMatchObject({ state: 'free', reason: 'unverified' });
   });
 });

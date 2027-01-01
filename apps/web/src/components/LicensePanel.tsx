@@ -6,9 +6,10 @@ import { useLicense } from '../store/license';
 import { useUi } from '../store/ui';
 import { Field } from './ui';
 
-/** Request / install a licence. Used by the Administration modal and by the blocking screen. */
+/** Licence, link with the licence server, request / install a licence (Administration). */
 export function LicensePanel({ onChange }: { onChange?: () => void }) {
   const { t } = useTranslation();
+  const link = useLicense((x) => x.summary?.link);
   const [s, setS] = useState<LicenseStatus | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -32,9 +33,9 @@ export function LicensePanel({ onChange }: { onChange?: () => void }) {
     <div className="space-y-4">
       <div className="rounded border border-line p-3 text-sm">
         <p className="font-semibold">
-          {s.state === 'trial' ? t('license.trial', { n: s.daysLeft ?? 0 }) : s.state === 'licensed' ? t('license.licensed') : t('license.blocked')}
+          {s.state === 'licensed' ? t('license.licensed') : t('license.free')}
         </p>
-        {s.state === 'blocked' && s.reason && <p className="mt-1 text-mute">{t(`license.reason_${s.reason}`)}</p>}
+        {s.state === 'free' && s.reason && <p className="mt-1 text-mute">{t(`license.reason_${s.reason}`)}</p>}
         {s.license && (
           <dl className="mt-2 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-xs">
             <dt className="text-mute">{t('license.customer')}</dt><dd>{s.license.customer} · {s.license.email}</dd>
@@ -42,8 +43,15 @@ export function LicensePanel({ onChange }: { onChange?: () => void }) {
             <dt className="text-mute">{t('license.lastCheck')}</dt><dd>{s.verifiedAt ? new Date(s.verifiedAt).toLocaleString() : '—'}</dd>
           </dl>
         )}
-        {s.state === 'trial' && <p className="mt-1 text-xs text-mute">{t('license.trialEnds')} : {day(s.trialEndsAt)}</p>}
-        {s.license && <button className="nf-btn mt-2" disabled={busy} onClick={recheck}>{t('license.recheck')}</button>}
+        {s.state === 'free' && <p className="mt-1 text-xs text-mute">{t('license.freeHelp')}</p>}
+        {link && (
+          <p className="mt-2 flex flex-wrap items-center gap-x-2 border-t border-line pt-2">
+            <span aria-hidden className={`inline-block h-2 w-2 rounded-full ${link.state === 'connected' ? 'bg-emerald-500' : link.state === 'lost' ? 'bg-crit' : 'bg-mute'}`} />
+            <span>{t('license.link')} : <strong>{t(`license.link_${link.state}`)}</strong></span>
+            <span className="text-xs text-mute">{t('license.lastContact')} : {new Date(link.lastContactAt).toLocaleString()}</span>
+          </p>
+        )}
+        <button className="nf-btn mt-2" disabled={busy} onClick={recheck}>{t('license.recheck')}</button>
       </div>
 
       <Field label={t('license.installationId')}>

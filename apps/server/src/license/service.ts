@@ -1,50 +1,53 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import type { Pool } from 'pg';
 import type { Config } from '../config';
 import { HttpError } from '../errors';
-import { parseCheck, parseLicense, publicKeyFrom, type LicensePayload } from './core';
+import type { LicenseLink, LicenseStatus, LicenseBlockReason, Notice } from '@nial-infra/shared';
+import { parseCheck, parseLicense, parseStatus, publicKeyFrom, type LicensePayload } from './core';
 
 const DAY = 86_400_000;
 export const LICENSE_CONTACT = 'contact@nial-tech.com';
+/** Clients a user may own on a server without a licence. */
+export const FREE_CLIENTS = 1;
+export const HEARTBEAT_MS = 5 * 60_000;
+/** Without any contact with the licence server for this long, the whole service goes into maintenance. */
+export const MAINTENANCE_AFTER_MS = 72 * 3600_000;
+/** Failures in a row required since the start: a machine switched on after days off gets time to reach the licence server. */
+const MIN_FAILURES = 3;
+const VERSION: string = (JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8')) as { version: string }).version;
 
 interface Stored {
   installationId: string;
-  trialStartedAt: string;
   token: string | null;
   /** last successful online confirmation (or import time) */
   verifiedAt: string | null;
   revoked: boolean;
 }
 
-export type LicenseState = 'trial' | 'licensed' | 'blocked';
-export type BlockReason = 'trial_expired' | 'license_expired' | 'revoked' | 'unverified' | 'invalid';
-
-export interface LicenseStatus {
-  state: LicenseState;
-  reason?: BlockReason;
-  installationId: string;
-  trialEndsAt: string;
-  /** days left of the trial (trial state) or before the licence ends / online check becomes mandatory */
-  daysLeft: number | null;
-  license: { id: string; customer: string; email: string; expiresAt: string | null } | null;
-  verifiedAt: string | null;
-  contact: string;
-}
-
 export class LicenseService {
   private key;
   private cache: { at: number; value: LicenseStatus } | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private beatTimer: NodeJS.Timeout | null = null;
+  private lastContact = Date.now();
+  private failures = 0;
+  private contacted = false;
+  private notice: Notice | null = null;
 
   constructor(private pool: Pool, private cfg: Config, private fetchImpl: typeof fetch = fetch) {
     this.key = publicKeyFrom(cfg.licensePublicKey);
   }
 
-  /** Creates the installation id and starts the trial clock on first start. */
+  /** Creates the installation id on first start and reads the date of the last contact (now, the first time). */
   async init(): Promise<void> {
-    const fresh: Stored = { installationId: randomUUID(), trialStartedAt: new Date().toISOString(), token: null, verifiedAt: null, revoked: false };
+    const fresh: Stored = { installationId: randomUUID(), token: null, verifiedAt: null, revoked: false };
     await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license',$1) ON CONFLICT (key) DO NOTHING", [JSON.stringify(fresh)]);
+    await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license_link',$1) ON CONFLICT (key) DO NOTHING", [JSON.stringify({ lastContactAt: Date.now() })]);
+    const at = (await this.pool.query("SELECT value FROM app_settings WHERE key='license_link'")).rows[0]?.value?.lastContactAt;
+    if (typeof at === 'number' && at > 0) this.lastContact = Math.min(at, Date.now()); // the clock may have been set back
   }
 
   private async load(): Promise<Stored> {
@@ -59,21 +62,18 @@ export class LicenseService {
   }
 
   private compute(s: Stored, now = Date.now()): LicenseStatus {
-    const trialEnds = Date.parse(s.trialStartedAt) + this.cfg.trialDays * DAY;
-    const base = { installationId: s.installationId, trialEndsAt: new Date(trialEnds).toISOString(), contact: LICENSE_CONTACT, verifiedAt: s.verifiedAt };
-    const blocked = (reason: BlockReason, license: LicenseStatus['license'] = null): LicenseStatus => ({ ...base, state: 'blocked', reason, daysLeft: 0, license });
+    const base = { installationId: s.installationId, contact: LICENSE_CONTACT, verifiedAt: s.verifiedAt };
+    /** No valid licence: everything works except what require() and FREE_CLIENTS hold back. */
+    const free = (reason?: LicenseBlockReason, license: LicenseStatus['license'] = null): LicenseStatus => ({ ...base, state: 'free', reason, daysLeft: null, license });
 
-    const trial = (): LicenseStatus =>
-      now < trialEnds ? { ...base, state: 'trial', daysLeft: Math.max(0, Math.ceil((trialEnds - now) / DAY)), license: null } : blocked('trial_expired');
-
-    if (!s.token) return trial();
+    if (!s.token) return free();
     const p: LicensePayload | null = parseLicense(s.token, this.key);
-    if (!p || p.installationId !== s.installationId) return blocked('invalid');
+    if (!p || p.installationId !== s.installationId) return free('invalid');
     const info = { id: p.lid, customer: p.customer, email: p.email, expiresAt: p.expiresAt };
-    if (s.revoked) return blocked('revoked', info);
-    if (p.expiresAt && Date.parse(p.expiresAt) < now) return blocked('license_expired', info);
+    if (s.revoked) return free('revoked', info);
+    if (p.expiresAt && Date.parse(p.expiresAt) < now) return free('license_expired', info);
     const graceEnds = (s.verifiedAt ? Date.parse(s.verifiedAt) : now) + this.cfg.licenseGraceDays * DAY;
-    if (this.cfg.licenseServerUrl && now > graceEnds) return blocked('unverified', info);
+    if (this.cfg.licenseServerUrl && now > graceEnds) return free('unverified', info);
     const ends = [p.expiresAt ? Date.parse(p.expiresAt) : Infinity, this.cfg.licenseServerUrl ? graceEnds : Infinity];
     const next = Math.min(...ends);
     return { ...base, state: 'licensed', license: info, daysLeft: Number.isFinite(next) ? Math.max(0, Math.ceil((next - now) / DAY)) : null };
@@ -84,6 +84,47 @@ export class LicenseService {
     const value = this.compute(await this.load());
     this.cache = { at: Date.now(), value };
     return value;
+  }
+
+  /** Refuses a feature reserved to licensed servers. Everything that already exists stays usable. */
+  async require(): Promise<void> {
+    if ((await this.status()).state === 'licensed') return;
+    throw new HttpError(402, 'A valid licence is required for this. Ask your administrator to request one from ' + LICENSE_CONTACT, { code: 'LICENSE_REQUIRED' });
+  }
+
+  link(): LicenseLink {
+    const maintenanceAt = this.lastContact + MAINTENANCE_AFTER_MS;
+    return {
+      state: this.failures > 0 ? 'lost' : this.contacted ? 'connected' : 'unknown',
+      lastContactAt: this.lastContact, maintenanceAt, maintenance: this.failures >= MIN_FAILURES && Date.now() >= maintenanceAt,
+    };
+  }
+  currentNotice(): Notice | null { return this.notice; }
+
+  /** Regular contact, with or without a licence. Only the version is sent. Returns the delay before the next one. */
+  async beat(): Promise<number> {
+    const nonce = randomBytes(16).toString('hex'), before = this.link();
+    let problem = 'LICENSE_SERVER_URL is empty';
+    try {
+      if (this.cfg.licenseServerUrl) {
+        const res = await this.fetchImpl(`${this.cfg.licenseServerUrl}/api/v1/status`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: VERSION, nonce }), signal: AbortSignal.timeout(10_000),
+        });
+        const a = parseStatus((await res.json().catch(() => null)) as Parameters<typeof parseStatus>[0], this.key);
+        problem = a && a.nonce === nonce ? '' : `unexpected answer (${res.status})`;
+        if (!problem) this.notice = readNotice(a!.notice);
+      }
+    } catch (e) { problem = e instanceof Error ? ((e as { cause?: { code?: string } }).cause?.code ?? e.message) : String(e); }
+    if (problem) this.failures++;
+    else {
+      this.failures = 0; this.contacted = true; this.lastContact = Date.now();
+      await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license_link',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ lastContactAt: this.lastContact })])
+        .catch((e) => console.warn('Licence contact date not saved:', e instanceof Error ? e.message : e));
+    }
+    const after = this.link();
+    if (after.state !== before.state) console.log(problem ? `Licence server unreachable: ${problem}` : 'Licence server connected');
+    if (after.maintenance !== before.maintenance) console.warn(after.maintenance ? 'MAINTENANCE: no contact with the licence server for 72 h' : 'Maintenance over');
+    return problem ? 60_000 : HEARTBEAT_MS;
   }
 
   /** Admin imports a licence file (the text sent back by Nial-Tech). */
@@ -128,18 +169,27 @@ export class LicenseService {
     void run();
     this.timer = setInterval(run, 6 * 3600_000);
     this.timer.unref();
+    const beat = () => void this.beat().then((next) => {
+      if (!this.timer) return; // stopped meanwhile
+      this.beatTimer = setTimeout(beat, next + Math.random() * 20_000); // spread: not every server at the same second
+      this.beatTimer.unref();
+    });
+    beat();
   }
-  stop(): void { if (this.timer) clearInterval(this.timer); }
+  stop(): void { if (this.timer) clearInterval(this.timer); if (this.beatTimer) clearTimeout(this.beatTimer); this.timer = null; }
 
-  /** Blocks the API with 402 once the trial/licence is over. Auth, health and licence routes stay reachable. */
+  /** Maintenance: everything answers 503 except health, sign-in and the licence routes (needed to see why and to check again). */
   gate() {
-    return async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        if (req.method === 'OPTIONS' || req.path === '/health' || req.path.startsWith('/auth/') || req.path === '/license' || req.path.startsWith('/license/')) return next();
-        const st = await this.status();
-        if (st.state !== 'blocked') return next();
-        res.status(402).json({ error: 'A valid licence is required. Ask your administrator to request one from ' + LICENSE_CONTACT, code: 'LICENSE_REQUIRED', reason: st.reason });
-      } catch (e) { next(e); }
+    return (req: Request, res: Response, next: NextFunction) => {
+      if (req.method === 'OPTIONS' || req.path === '/health' || req.path.startsWith('/auth/') || req.path === '/license' || req.path.startsWith('/license/') || !this.link().maintenance) return next();
+      res.status(503).json({ error: 'Maintenance: the licence server has not answered for 72 hours. The service resumes by itself as soon as it does.', code: 'MAINTENANCE' });
     };
   }
+}
+
+function readNotice(v: unknown): Notice | null {
+  const n = v as Partial<Notice> | null;
+  const text = (x: unknown, max: number): x is string => typeof x === 'string' && x.length > 0 && x.length <= max;
+  if (!n || !text(n.id, 64) || !text(n.title, 80) || !text(n.message, 1000)) return null;
+  return { id: n.id, level: n.level === 'maintenance' ? 'maintenance' : 'info', title: n.title, message: n.message };
 }

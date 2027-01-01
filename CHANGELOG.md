@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0 — licence facultative, liaison et messages
+
+- **Plus de blocage après 14 jours** : le serveur s'utilise sans licence, sans limite de durée. Une licence est nécessaire seulement pour **ajouter des équipements** (import compris), **créer des types de matériel** et avoir **plus d'un client par utilisateur**. Une licence expirée ou révoquée ramène à ce mode, sans rien supprimer.
+- **État de la liaison avec le serveur de licences** dans Administration → Licence, et bandeau pour les administrateurs quand elle est perdue.
+- **Maintenance automatique après 72 h sans contact avec le serveur de licences**, avec ou sans licence, même auto-hébergé. Reprise automatique. `LICENSE_SERVER_URL` vide équivaut à ne jamais le joindre.
+- **Messages de Nial-Tech** affichés en popup dans toutes les apps (web, desktop, mobile). Réponses signées : un faux serveur ne peut ni afficher de message ni lever la maintenance.
+
 ## 1.6.0 — 2026-11-28 — deuxième passe de sécurité
 
 Aucune fonction ne change : le site s'utilise exactement pareil. Seules des protections ont été ajoutées.

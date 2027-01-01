@@ -40,7 +40,7 @@ export const api = createApi({
   get baseUrl() { return `${useSession.getState().server.replace(/\/+$/, '')}/api/v1`; },
   getToken: () => useSession.getState().token,
   onUnauthorized: () => { void useSession.getState().logout(); },
-  // 402 = trial over / no valid licence: <LicenseGate> re-reads the licence state.
+  // Licence needed or maintenance: <LicenseGate> reads the state again.
   onLicenseRequired: () => { licenseListeners.forEach((f) => f()); },
 });
 
@@ -53,6 +53,7 @@ export function useT() {
 export function errorText(e: unknown, locale: Locale): string {
   if (e instanceof ApiError) {
     if (e.status === 0) return translate(locale, 'errors.network');
+    if (e.status === 402) return translate(locale, 'license.needed');
     if (e.status === 423) return translate(locale, 'errors.locked');
     if (e.status === 401) return translate(locale, 'errors.unauthorized');
     if (e.status === 403) return translate(locale, 'errors.forbidden');
