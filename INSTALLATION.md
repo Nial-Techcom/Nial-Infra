@@ -121,7 +121,7 @@ docker compose exec server node apps/server/dist/cli-create-admin.js ton@mail.fr
 
 ## 5 bis. Licence (facultative)
 
-Le serveur fonctionne sans licence et sans limite de durée. Une licence est nécessaire pour ajouter des équipements, créer des types de matériel et avoir plus d'un client par utilisateur : **Administration → Licence → Demander une licence par e-mail**, puis colle le texte reçu. Détails : [docs/LICENSING.md](docs/LICENSING.md).
+Le serveur fonctionne sans licence et sans limite de durée. Une licence est nécessaire pour ajouter des équipements, créer des types de matériel avoir plus d'un client par utilisateur et utiliser l'onglet Mises à jour. Elle est **gratuite** : **Administration → Licence → Demander une licence gratuite** ; elle s'installe seule une fois acceptée. Détails : [docs/LICENSING.md](docs/LICENSING.md).
 
 Le serveur doit pouvoir joindre `https://lcsinfra.nial-tech.com` en HTTPS : **après 72 h sans contact, il se met en maintenance**, avec ou sans licence.
 

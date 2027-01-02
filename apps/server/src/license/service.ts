@@ -5,8 +5,9 @@ import type { NextFunction, Request, Response } from 'express';
 import type { Pool } from 'pg';
 import type { Config } from '../config';
 import { HttpError } from '../errors';
-import type { LicenseLink, LicenseStatus, LicenseBlockReason, Notice } from '@nial-infra/shared';
-import { parseCheck, parseLicense, parseStatus, publicKeyFrom, type LicensePayload } from './core';
+import type { LicenseLink, LicenseStatus, LicenseBlockReason, Notice, UpdateInfo } from '@nial-infra/shared';
+import { seal } from './seal';
+import { parseCheck, parseLicense, parseStatus, publicKeyFrom, type LicensePayload, type StatusPayload } from './core';
 
 const DAY = 86_400_000;
 export const LICENSE_CONTACT = 'contact@nial-tech.com';
@@ -25,6 +26,8 @@ interface Stored {
   /** last successful online confirmation (or import time) */
   verifiedAt: string | null;
   revoked: boolean;
+  /** Secret created here and sent only to the licence server: knowing the installation id is not enough to pass for this server. */
+  key?: string;
 }
 
 export class LicenseService {
@@ -38,6 +41,9 @@ export class LicenseService {
   private notice: Notice | null = null;
   /** Set by Nial-Tech through the signed contact and remembered: no maintenance and no online confirmation needed until it is taken back. */
   private independent = false;
+  private request: LicenseStatus['request'] = null;
+  private latest: { version: string; notes: string } | null = null;
+  private latestAt: number | null = null;
 
   constructor(private pool: Pool, private cfg: Config, private fetchImpl: typeof fetch = fetch) {
     this.key = publicKeyFrom(cfg.licensePublicKey);
@@ -48,6 +54,7 @@ export class LicenseService {
     const fresh: Stored = { installationId: randomUUID(), token: null, verifiedAt: null, revoked: false };
     await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license',$1) ON CONFLICT (key) DO NOTHING", [JSON.stringify(fresh)]);
     await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license_link',$1) ON CONFLICT (key) DO NOTHING", [JSON.stringify({ lastContactAt: Date.now() })]);
+    await this.pool.query("UPDATE app_settings SET value = value || jsonb_build_object('key',$1::text) WHERE key='license' AND NOT jsonb_exists(value,'key')", [randomBytes(32).toString('hex')]);
     const link = (await this.pool.query("SELECT value FROM app_settings WHERE key='license_link'")).rows[0]?.value as { lastContactAt?: unknown; independent?: unknown } | undefined;
     const at = link?.lastContactAt;
     this.independent = link?.independent === true;
@@ -85,10 +92,10 @@ export class LicenseService {
   }
 
   async status(): Promise<LicenseStatus> {
-    if (this.cache && Date.now() - this.cache.at < 15_000) return this.cache.value;
+    if (this.cache && Date.now() - this.cache.at < 15_000) return { ...this.cache.value, request: this.request };
     const value = this.compute(await this.load());
     this.cache = { at: Date.now(), value };
-    return value;
+    return { ...value, request: this.request };
   }
 
   /** Refuses a feature reserved to licensed servers. Everything that already exists stays usable. */
@@ -107,18 +114,38 @@ export class LicenseService {
   }
   currentNotice(): Notice | null { return this.notice; }
 
-  /** Regular contact, with or without a licence. Only the version is sent. Returns the delay before the next one. */
+  /** One encrypted question to the licence server (see seal.ts). Nobody else can read it, or answer. */
+  private async ask(what: 'status' | 'check' | 'request' | 'report', fields: object): Promise<{ code: number; body: unknown }> {
+    const s = seal({ do: what, ...fields }, this.key);
+    const res = await this.fetchImpl(`${this.cfg.licenseServerUrl}/api/v1/sealed`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(s.body), signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return { code: res.status, body: null };
+    const a = s.open(await res.json()) as { code?: unknown; body?: unknown };
+    return { code: Number(a.code), body: a.body };
+  }
+
+  /** Updates tab: for licensed servers. The licence server only gives the latest version to those too. */
+  async update(): Promise<UpdateInfo> {
+    await this.require();
+    return { current: VERSION, latest: this.latest?.version ?? null, available: !!this.latest && newer(this.latest.version, VERSION), notes: this.latest?.notes ?? '', checkedAt: this.latestAt };
+  }
+
+  /**
+   * Regular contact, with or without a licence: sends the version, the installation id (with its key) and the licence number.
+   * The signed answer may carry a licence issued for this installation. Returns the delay before the next contact.
+   */
   async beat(): Promise<number> {
     const nonce = randomBytes(16).toString('hex'), before = this.link();
-    let problem = 'LICENSE_SERVER_URL is empty', independent = this.independent;
+    let problem = 'LICENSE_SERVER_URL is empty', independent = this.independent, answer: StatusPayload | null = null;
+    const s = await this.load().catch(() => null), installed = s?.token ? parseLicense(s.token, this.key) : null;
+    const me = s ? { installationId: s.installationId, key: s.key, license: installed ? { id: installed.lid, revoked: s.revoked } : null } : {};
     try {
       if (this.cfg.licenseServerUrl) {
-        const res = await this.fetchImpl(`${this.cfg.licenseServerUrl}/api/v1/status`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: VERSION, nonce }), signal: AbortSignal.timeout(10_000),
-        });
-        const a = parseStatus((await res.json().catch(() => null)) as Parameters<typeof parseStatus>[0], this.key);
-        problem = a && a.nonce === nonce ? '' : `unexpected answer (${res.status})`;
-        if (!problem) { this.notice = readNotice(a!.notice); independent = a!.independent === true; }
+        const r = await this.ask('status', { version: VERSION, nonce, ...me });
+        const a = parseStatus(r.body as Parameters<typeof parseStatus>[0], this.key);
+        problem = a && a.nonce === nonce ? '' : `unexpected answer (${r.code})`;
+        if (!problem) { answer = a; this.notice = readNotice(a!.notice); independent = a!.independent === true; }
       }
     } catch (e) { problem = e instanceof Error ? ((e as { cause?: { code?: string } }).cause?.code ?? e.message) : String(e); }
     if (problem) this.failures++;
@@ -129,12 +156,40 @@ export class LicenseService {
       await this.pool.query("INSERT INTO app_settings (key,value) VALUES ('license_link',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ lastContactAt: this.lastContact, independent })])
         .catch((e) => console.warn('Licence contact date not saved:', e instanceof Error ? e.message : e));
       // The licence may have gone unconfirmed for long: confirm it now rather than lose it until the next 6 h check.
-      if (back) await this.checkOnline().catch(() => undefined);
+      if (back || answer?.recheck === true) await this.checkOnline().catch(() => undefined);
+      this.request = answer?.request === 'pending' || answer?.request === 'refused' ? answer.request : null;
+      const u = answer?.update as { version?: unknown; notes?: unknown } | undefined;
+      this.latest = typeof u?.version === 'string' && SEMVER.test(u.version) ? { version: u.version, notes: typeof u.notes === 'string' ? u.notes.slice(0, 8000) : '' } : null;
+      this.latestAt = this.latest ? Date.now() : null;
+      // Same checks as a licence pasted by hand: signature, installation, date.
+      if (typeof answer?.license === 'string' && answer.license !== s?.token) {
+        await this.importToken(answer.license).then((l) => console.log(`Licence ${l.license?.id} received from the licence server`), (e) => console.warn('Licence received but not installed:', e instanceof Error ? e.message : e));
+      }
     }
     const after = this.link();
     if (after.state !== before.state) console.log(problem ? `Licence server unreachable: ${problem}` : 'Licence server connected');
     if (after.maintenance !== before.maintenance) console.warn(after.maintenance ? 'MAINTENANCE: no contact with the licence server for 72 h' : 'Maintenance over');
-    return problem ? 60_000 : HEARTBEAT_MS;
+    return problem || this.request === 'pending' ? 60_000 : HEARTBEAT_MS;
+  }
+
+  private async send(what: 'request' | 'report', b: object): Promise<void> {
+    await this.beat(); // makes this installation known, and proves the licence server answers
+    if (this.failures) throw new HttpError(424, 'The licence server cannot be reached. Try again later or write to ' + LICENSE_CONTACT, { code: 'LICENSE_SERVER_UNREACHABLE' });
+    const s = await this.load();
+    const r = await this.ask(what, { installationId: s.installationId, key: s.key, ...b }).catch(() => null);
+    if (r?.code === 429) throw new HttpError(429, `Too many messages sent. Try again later or write to ${LICENSE_CONTACT}`);
+    if (r?.code !== 200) throw new HttpError(424, `The licence server did not accept the request (${r?.code ?? 'no answer'}). Write to ${LICENSE_CONTACT}`, { code: 'LICENSE_REQUEST_FAILED' });
+  }
+
+  /** An administrator reports a problem to Nial-Tech, with or without a licence. Only what they wrote, plus the version, is sent. */
+  report(b: { title: string; message: string; email: string }): Promise<void> { return this.send('report', b); }
+
+  /** Asks Nial-Tech for a licence. Once accepted there, it arrives with the next contact. */
+  async requestLicense(b: { customer: string; email: string; note: string }): Promise<LicenseStatus> {
+    await this.send('request', b);
+    await this.beat();
+    if (this.timer) this.plan(60_000);
+    return this.status();
   }
 
   /** Admin imports a licence file (the text sent back by Nial-Tech). */
@@ -159,14 +214,7 @@ export class LicenseService {
     const nonce = randomBytes(16).toString('hex');
     let answer: { payload?: unknown; sig?: unknown };
     try {
-      const res = await this.fetchImpl(`${this.cfg.licenseServerUrl}/api/v1/check`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ licenseId: p.lid, installationId: s.installationId, nonce }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!res.ok && res.status !== 403) return;
-      answer = (await res.json()) as typeof answer;
+      answer = (await this.ask('check', { licenseId: p.lid, installationId: s.installationId, nonce })).body as typeof answer;
     } catch { return; }
     const c = parseCheck(answer, this.key);
     // An answer that is unsigned, replayed or about another licence is treated as "no answer".
@@ -179,12 +227,14 @@ export class LicenseService {
     void run();
     this.timer = setInterval(run, 6 * 3600_000);
     this.timer.unref();
-    const beat = () => void this.beat().then((next) => {
-      if (!this.timer) return; // stopped meanwhile
-      this.beatTimer = setTimeout(beat, next + Math.random() * 20_000); // spread: not every server at the same second
-      this.beatTimer.unref();
-    });
-    beat();
+    this.plan(0);
+  }
+  private plan(ms: number): void {
+    if (this.beatTimer) clearTimeout(this.beatTimer);
+    this.beatTimer = setTimeout(() => void this.beat().then((next) => {
+      if (this.timer) this.plan(next + Math.random() * 20_000); // spread: not every server at the same second
+    }), ms);
+    this.beatTimer.unref();
   }
   stop(): void { if (this.timer) clearInterval(this.timer); if (this.beatTimer) clearTimeout(this.beatTimer); this.timer = null; }
 
@@ -195,6 +245,13 @@ export class LicenseService {
       res.status(503).json({ error: 'Maintenance: the licence server has not answered for 72 hours. The service resumes by itself as soon as it does.', code: 'MAINTENANCE' });
     };
   }
+}
+
+const SEMVER = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
+function newer(a: string, b: string): boolean {
+  const x = a.split('.').map(Number), y = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
 }
 
 function readNotice(v: unknown): Notice | null {

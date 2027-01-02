@@ -5,10 +5,12 @@ import { api, errorText } from '../../lib/api';
 import { useTopology } from '../../store/topology';
 import { useUi } from '../../store/ui';
 import { LicensePanel } from '../LicensePanel';
+import { ReportPanel } from '../ReportPanel';
+import { UpdatePanel } from '../UpdatePanel';
 import { useLicense } from '../../store/license';
 import { Field, Modal, Tabs } from '../ui';
 
-type Tab = 'general' | 'catalog' | 'license';
+type Tab = 'general' | 'catalog' | 'license' | 'update' | 'report';
 const toastErr = (e: unknown, t: (k: string) => string) => useUi.getState().toast(errorText(e, t), 'error');
 
 function General() {
@@ -133,8 +135,8 @@ export function AdminModal() {
   const [tab, setTab] = useState<Tab>('general');
   return (
     <Modal title={t('admin.title')} onClose={close} width="max-w-2xl">
-      <Tabs tabs={[{ id: 'general', label: `${t('admin.general')} · SMTP` }, { id: 'catalog', label: t('admin.library') }, { id: 'license', label: t('license.tab') }]} value={tab} onChange={setTab} />
-      {tab === 'general' ? <General /> : tab === 'catalog' ? <Catalog /> : <LicensePanel />}
+      <Tabs tabs={[{ id: 'general', label: `${t('admin.general')} · SMTP` }, { id: 'catalog', label: t('admin.library') }, { id: 'license', label: t('license.tab') }, { id: 'update', label: t('update.tab') }, { id: 'report', label: t('report.tab') }]} value={tab} onChange={setTab} />
+      {tab === 'general' ? <General /> : tab === 'catalog' ? <Catalog /> : tab === 'license' ? <LicensePanel /> : tab === 'update' ? <UpdatePanel onLicense={() => setTab('license')} /> : <ReportPanel />}
     </Modal>
   );
 }

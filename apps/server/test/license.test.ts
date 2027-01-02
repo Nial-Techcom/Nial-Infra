@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import { createPool, migrate } from '../src/db';
+import { seal, unseal } from '../src/license/seal';
 import { LicenseService } from '../src/license/service';
 import * as store from '../src/store';
 import bcrypt from 'bcryptjs';
@@ -12,12 +13,20 @@ import { b64, KEY, KP as kp, PUB, signLicense } from './helpers';
 const signCheck = (p: object) => { const payload = b64(p); return { payload, sig: sign(null, Buffer.from(`check.${payload}`), kp.privateKey).toString('base64url') }; };
 const signStatus = (p: object) => { const payload = b64(p); return { payload, sig: sign(null, Buffer.from(`status.${payload}`), kp.privateKey).toString('base64url') }; };
 
+/** The licence server of these tests: opens the encrypted request, lets `plain` answer it, encrypts the answer. */
+const sealed = (plain: typeof fetch) => (async (u: string, init: any) => {
+  expect(u).toMatch(/\/api\/v1\/sealed$/);
+  const { ask, answer } = unseal(JSON.parse(init.body), kp.privateKey), { do: what, ...body } = ask as { do: string };
+  const r = await plain(u.replace('sealed', what), { ...init, body: JSON.stringify(body) });
+  return Response.json(answer({ code: r.status, body: await r.json().catch(() => null) }));
+}) as unknown as typeof fetch;
+
 async function boot(over: Record<string, string> = {}, fetchImpl?: typeof fetch) {
   const cfg = loadConfig({ NODE_ENV: 'test', DATABASE_URL: process.env.TEST_DATABASE_URL, JWT_SECRET: 'test-secret-test-secret-test-secret', ENCRYPTION_KEY: KEY, BCRYPT_ROUNDS: '4', LOGIN_RATE_LIMIT: '1000', LICENSE_PUBLIC_KEY: PUB, LICENSE_SERVER_URL: '', ...over } as NodeJS.ProcessEnv);
   const pool = createPool(cfg.databaseUrl);
   await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
   await migrate(pool);
-  const license = new LicenseService(pool, cfg, fetchImpl);
+  const license = new LicenseService(pool, cfg, fetchImpl && sealed(fetchImpl));
   await license.init();
   const api = request(createApp(pool, cfg, license));
   await store.users.create(pool, { email: 'admin@test.io', name: 'admin', role: 'admin', passwordHash: await bcrypt.hash('password123', 4) });
@@ -71,7 +80,8 @@ describe('licensing', () => {
     const { api, h, license, pool, cfg } = await boot({ LICENSE_SERVER_URL: 'https://lic.example' }, fake);
     const l = license as any, status = async () => (await api.get('/api/v1/license/status')).body;
     expect(await license.beat()).toBe(5 * 60_000);
-    expect(Object.keys(sent).sort()).toEqual(['nonce', 'version']); // nothing else leaves the server
+    expect(Object.keys(sent).sort()).toEqual(['installationId', 'key', 'license', 'nonce', 'version']); // nothing else leaves the server
+    expect(sent).toMatchObject({ license: null, key: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(await status()).toMatchObject({ link: { state: 'connected' }, notice: { title: 'T' } });
 
     for (const m of ['down', 'forged', 'replay'] as const) {
@@ -97,7 +107,7 @@ describe('licensing', () => {
     // the date survives a restart, but one failure after days switched off is not enough
     await pool.query("UPDATE app_settings SET value=$1 WHERE key='license_link'", [JSON.stringify({ lastContactAt: Date.now() - 100 * H })]);
     mode = 'down';
-    const again = new LicenseService(pool, cfg, fake); await again.init();
+    const again = new LicenseService(pool, cfg, sealed(fake)); await again.init();
     await again.beat(); await again.beat(); expect(again.link().maintenance).toBe(false);
     await again.beat(); expect(again.link().maintenance).toBe(true);
   });
@@ -119,7 +129,7 @@ describe('licensing', () => {
     await long(license);
     expect((await api.get('/api/v1/license/status')).body).toMatchObject({ state: 'licensed', link: { state: 'lost', independent: true, maintenance: false } });
     expect((await api.get('/api/v1/clients').set(h)).status).toBe(200);
-    const again = new LicenseService(pool, cfg, fake); await again.init(); await long(again);
+    const again = new LicenseService(pool, cfg, sealed(fake)); await again.init(); await long(again);
     expect(again.link()).toMatchObject({ independent: true, maintenance: false });
     // taken back: the licence is confirmed again at once and 72 h start over
     up = true; independent = false; await again.beat();
@@ -131,8 +141,100 @@ describe('licensing', () => {
     up = true; independent = 'yes'; await again.beat(); expect(again.link().independent).toBe(false);
   });
 
+  it('asks for a licence, receives it by itself, and follows a revocation at the next contact', async () => {
+    let extra: object = {}, revoked = false, asked: any, accept = true, up = true;
+    const bodies: any[] = [];
+    const fake = (async (u: string, init: any) => {
+      if (!up) throw new Error('offline');
+      const b = JSON.parse(init.body);
+      if (u.endsWith('/request')) { asked = b; if (accept) extra = { request: 'pending' }; return new Response('{}', { status: accept ? 200 : 409 }); }
+      if (u.endsWith('/check')) return Response.json(signCheck({ lid: b.licenseId, status: revoked ? 'revoked' : 'active', installationId: b.installationId, nonce: b.nonce, checkedAt: new Date().toISOString() }));
+      bodies.push(b);
+      return Response.json(signStatus({ nonce: b.nonce, notice: null, ...extra }));
+    }) as unknown as typeof fetch;
+    const { api, h, license, pool, cfg } = await boot({ LICENSE_SERVER_URL: 'https://lic.example' }, fake);
+    const ask = (b: object = { customer: 'ACME', email: 'it@acme.io', note: '10 users' }) => api.post('/api/v1/license/request').set(h).send(b);
+    const get = async () => (await api.get('/api/v1/license').set(h)).body.license;
+    expect((await ask({ customer: 'ACME', email: 'nope' })).status).toBe(400);
+    up = false; expect((await ask()).status).toBe(424); up = true;
+    accept = false; expect((await ask()).status).toBe(424); accept = true;
+    const r = await ask();
+    expect(r.body.license).toMatchObject({ state: 'free', request: 'pending' });
+    const id = r.body.license.installationId;
+    expect(asked).toEqual({ installationId: id, key: bodies[0].key, customer: 'ACME', email: 'it@acme.io', note: '10 users' });
+    expect(JSON.stringify(r.body)).not.toContain(bodies[0].key); // the key is never shown, even to an administrator
+    expect(await license.beat()).toBe(60_000); // faster while waiting
+
+    // a licence for someone else, or forged, is not installed
+    for (const bad of [licence('other'), licence(id).slice(0, -6) + 'AAAAAA', licence(id, { expiresAt: '2020-01-01T00:00:00Z' })]) { extra = { license: bad }; await license.beat(); expect((await get()).state).toBe('free'); }
+    extra = { license: licence(id, { lid: 'L7' }) };
+    expect(await license.beat()).toBe(5 * 60_000);
+    expect(await get()).toMatchObject({ state: 'licensed', request: null, license: { id: 'L7' } });
+    extra = {}; await license.beat();
+    expect(bodies.at(-1).license).toEqual({ id: 'L7', revoked: false });
+
+    revoked = true; extra = { recheck: true }; await license.beat();
+    expect(await get()).toMatchObject({ state: 'free', reason: 'revoked' });
+    revoked = false; await license.beat();
+    expect((await get()).state).toBe('licensed');
+    extra = { request: 'refused' }; await license.beat(); expect((await get()).request).toBe('refused');
+
+    // same identity after a restart
+    const again = new LicenseService(pool, cfg, sealed(fake)); await again.init(); await again.beat();
+    expect(bodies.at(-1)).toMatchObject({ installationId: id, key: bodies[0].key });
+  });
+
+  it('encrypts what it sends: only the real licence server can read it or answer', async () => {
+    const wire: string[] = []; let answer: (b: any) => unknown = () => ({});
+    const raw = (async (u: string, init: any) => { wire.push(u + init.body); return Response.json(answer(JSON.parse(init.body))); }) as unknown as typeof fetch;
+    const { pool, cfg, api, h } = await boot({ LICENSE_SERVER_URL: 'https://lic.example' });
+    const l = new LicenseService(pool, cfg, raw); await l.init();
+    const id = (await api.get('/api/v1/license').set(h)).body.license.installationId;
+    await api.post('/api/v1/license').set(h).send({ license: licence(id, { lid: 'L-ABCDEF0123' }) });
+    const copy = generateKeyPairSync('ed25519'); // a copied licence server without the private key
+    const ok = (k: typeof kp.privateKey, enc: typeof kp.privateKey) => (b: any) => { const s = unseal(b, enc), nonce = (s.ask as any).nonce, payload = b64({ nonce, notice: null, independent: true, license: 'x' }); return s.answer({ code: 200, body: { payload, sig: sign(null, Buffer.from(`status.${payload}`), k).toString('base64url') } }); };
+    const fails = async () => { await l.beat(); expect(l.link()).toMatchObject({ state: 'lost', independent: false }); };
+    await fails();                                                           // answers anything
+    answer = () => { throw new Error('unreadable'); }; await fails();
+    answer = (b) => seal({ code: 200 }, copy.publicKey).body && b; await fails(); // echo
+    answer = (b) => { expect(() => unseal(b, copy.privateKey)).toThrow(); return {}; }; await fails();
+    answer = ok(copy.privateKey, kp.privateKey); await fails();              // right encryption, wrong signature
+    let old: unknown; answer = (b) => (old = ok(kp.privateKey, kp.privateKey)(b)); await l.beat(); expect(l.link().state).toBe('connected');
+    answer = () => old; await l.beat(); expect(l.link().state).toBe('lost'); // replay
+    for (const secret of [id, 'L-ABCDEF0123', 'version', '1.8.0', 'status', 'licence', 'nonce']) expect(wire.join('\n')).not.toContain(secret);
+  });
+
+  it('sends a problem report, without a licence too, administrators only', async () => {
+    const got: any[] = []; let code = 200;
+    const fake = (async (u: string, init: any) => { const b = JSON.parse(init.body); if (u.endsWith('/report')) { got.push(b); return new Response('{}', { status: code }); } return Response.json(signStatus({ nonce: b.nonce, notice: null })); }) as unknown as typeof fetch;
+    const { api, h } = await boot({ LICENSE_SERVER_URL: 'https://lic.example' }, fake);
+    const send = (b: object = {}) => api.post('/api/v1/license/report').set(h).send({ title: 'Export', message: 'Bug', email: '', ...b });
+    expect((await api.post('/api/v1/license/report').send({ title: 'a', message: 'b' })).status).toBe(401);
+    for (const bad of [{ title: '' }, { message: 'x'.repeat(4001) }, { email: 'nope' }]) expect((await send(bad)).status).toBe(400);
+    expect((await send({ more: 'data' })).status).toBe(200);
+    expect(got).toHaveLength(1); expect(Object.keys(got[0]).sort()).toEqual(['email', 'installationId', 'key', 'message', 'title']);
+    code = 429; expect((await send()).status).toBe(429);
+    code = 409; const no = await send(); expect(no.status).toBe(424); expect(JSON.stringify(no.body)).toContain('LICENSE_REQUEST_FAILED');
+  });
+
+  it('opens the updates tab to licensed servers only', async () => {
+    let update: unknown = { version: '99.0.0', notes: 'New' };
+    const fake = (async (u: string, init: any) => { const b = JSON.parse(init.body); return Response.json(u.endsWith('/status') ? signStatus({ nonce: b.nonce, notice: null, update }) : {}); }) as unknown as typeof fetch;
+    const { api, h, license } = await boot({ LICENSE_SERVER_URL: 'https://lic.example' }, fake);
+    await license.beat();
+    expect((await api.get('/api/v1/license/update')).status).toBe(401);
+    for (const r of [await api.get('/api/v1/license/update').set(h), await api.post('/api/v1/license/update/check').set(h)]) { expect(r.status).toBe(402); expect(JSON.stringify(r.body)).not.toContain('99.0.0'); }
+    const id = (await api.get('/api/v1/license').set(h)).body.license.installationId;
+    await api.post('/api/v1/license').set(h).send({ license: licence(id) });
+    expect((await api.get('/api/v1/license/update').set(h)).body.update).toMatchObject({ latest: '99.0.0', available: true, notes: 'New' });
+    const check = async () => (await api.post('/api/v1/license/update/check').set(h)).body.update;
+    update = { version: '1.7.0', notes: '' }; expect(await check()).toMatchObject({ latest: '1.7.0', available: false });
+    for (const bad of [undefined, 'x', { version: '<b>' }, { version: 5 }]) { update = bad; expect(await check()).toMatchObject({ latest: null, available: false, checkedAt: null }); }
+  });
+
   it('keeps the license endpoints admin-only', async () => {
     const { api } = await boot();
+    expect((await api.post('/api/v1/license/request').send({ customer: 'A', email: 'a@b.io' })).status).toBe(401);
     expect((await api.get('/api/v1/license')).status).toBe(401);
     expect((await api.post('/api/v1/license').send({ license: 'x' })).status).toBe(401);
   });

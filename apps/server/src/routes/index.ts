@@ -67,6 +67,22 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     if (!text || text.length > 4000) throw new HttpError(400, 'Licence text is required');
     res.json({ license: await license.importToken(text) });
   }));
+  r.get('/license/update', auth, adminOnly, ah(async (_req, res) => { res.json({ update: await license.update() }); }));
+  r.post('/license/update/check', auth, adminOnly, ah(async (_req, res) => { await license.require(); await license.beat(); res.json({ update: await license.update() }); }));
+  r.post('/license/request', auth, adminOnly, ah(async (req, res) => {
+    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim().length <= max ? v.trim() : '');
+    const customer = text(req.body?.customer, 120), email = text(req.body?.email, 200), note = text(req.body?.note, 300);
+    if (!customer || !/^[^@\s]+@[^@\s]+$/.test(email)) throw new HttpError(400, 'Name and a valid e-mail are required');
+    res.json({ license: await license.requestLicense({ customer, email, note }) });
+  }));
+  r.post('/license/report', auth, adminOnly, ah(async (req, res) => {
+    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim().length <= max ? v.trim() : '');
+    const title = text(req.body?.title, 120), message = text(req.body?.message, 4000), email = text(req.body?.email, 200);
+    if (!title || !message) throw new HttpError(400, 'A title and a description are required');
+    if (req.body?.email && !/^[^@\s]+@[^@\s]+$/.test(email)) throw new HttpError(400, 'Invalid e-mail');
+    await license.report({ title, message, email });
+    res.json({ ok: true });
+  }));
   r.post('/license/check', auth, adminOnly, ah(async (_req, res) => { await license.beat(); await license.checkOnline(); res.json({ license: await license.status() }); }));
 
   /* ---------------------------------- auth ---------------------------------- */

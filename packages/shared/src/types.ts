@@ -233,9 +233,14 @@ export interface LicenseSummary {
   notice?: Notice | null;
 }
 
+/** Updates tab, licensed servers only. latest: null while the licence server has not told. checkedAt in ms. */
+export interface UpdateInfo { current: string; latest: string | null; available: boolean; notes: string; checkedAt: number | null }
+
 /** Full licence state, administrators only. */
 export interface LicenseStatus extends LicenseSummary {
   installationId: string;
   license: { id: string; customer: string; email: string; expiresAt: string | null } | null;
   verifiedAt: string | null;
+  /** Licence asked from this page: waiting for Nial-Tech, or refused. */
+  request?: 'pending' | 'refused' | null;
 }
