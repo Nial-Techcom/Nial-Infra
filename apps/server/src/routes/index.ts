@@ -16,7 +16,7 @@ import { baseUrl, forbiddenSmtpHost, inviteMail, resetMail, sendMail, smtpErrorT
 import type { Config } from '../config';
 import { adminOnly, authenticate, signToken } from '../auth';
 import { tx } from '../db';
-import type { LicenseService } from '../license/service';
+import { FREE_CLIENTS, type LicenseService } from '../license/service';
 import { LoginThrottle } from '../throttle';
 import { ah, HttpError } from '../errors';
 import { writeCablingPdf } from '../pdf';
@@ -59,15 +59,31 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   r.get('/health', ah(async (_req, res) => { await pool.query('SELECT 1'); res.json({ status: 'ok' }); }));
 
   /* -------------------------------- licence -------------------------------- */
-  // Public, minimal: lets every app show the "licence required" screen. Details are admin-only.
-  r.get('/license/status', ah(async (_req, res) => { const st = await license.status(); res.json({ state: st.state, reason: st.reason, daysLeft: st.daysLeft, contact: st.contact }); }));
+  // Public, minimal: lets every app show the maintenance screen and the message of the licence server. Details are admin-only.
+  r.get('/license/status', ah(async (_req, res) => { const st = await license.status(); res.json({ state: st.state, reason: st.reason, daysLeft: st.daysLeft, contact: st.contact, link: license.link(), notice: license.currentNotice() }); }));
   r.get('/license', auth, adminOnly, ah(async (_req, res) => { res.json({ license: await license.status() }); }));
   r.post('/license', auth, adminOnly, ah(async (req, res) => {
     const text = typeof req.body?.license === 'string' ? req.body.license : '';
     if (!text || text.length > 4000) throw new HttpError(400, 'Licence text is required');
     res.json({ license: await license.importToken(text) });
   }));
-  r.post('/license/check', auth, adminOnly, ah(async (_req, res) => { await license.checkOnline(); res.json({ license: await license.status() }); }));
+  r.get('/license/update', auth, adminOnly, ah(async (_req, res) => { res.json({ update: await license.update() }); }));
+  r.post('/license/update/check', auth, adminOnly, ah(async (_req, res) => { await license.require(); await license.beat(); res.json({ update: await license.update() }); }));
+  r.post('/license/request', auth, adminOnly, ah(async (req, res) => {
+    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim().length <= max ? v.trim() : '');
+    const customer = text(req.body?.customer, 120), email = text(req.body?.email, 200), note = text(req.body?.note, 300);
+    if (!customer || !/^[^@\s]+@[^@\s]+$/.test(email)) throw new HttpError(400, 'Name and a valid e-mail are required');
+    res.json({ license: await license.requestLicense({ customer, email, note }) });
+  }));
+  r.post('/license/report', auth, adminOnly, ah(async (req, res) => {
+    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim().length <= max ? v.trim() : '');
+    const title = text(req.body?.title, 120), message = text(req.body?.message, 4000), email = text(req.body?.email, 200);
+    if (!title || !message) throw new HttpError(400, 'A title and a description are required');
+    if (req.body?.email && !/^[^@\s]+@[^@\s]+$/.test(email)) throw new HttpError(400, 'Invalid e-mail');
+    await license.report({ title, message, email });
+    res.json({ ok: true });
+  }));
+  r.post('/license/check', auth, adminOnly, ah(async (_req, res) => { await license.beat(); await license.checkOnline(); res.json({ license: await license.status() }); }));
 
   /* ---------------------------------- auth ---------------------------------- */
   r.post('/auth/login', loginLimiter, ah(async (req, res) => {
@@ -275,7 +291,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
 
   /* ------------------------------- equipment catalog ------------------------------- */
   r.get('/library', auth, ah(async (_req, res) => { res.json({ items: await store.library.list(pool) }); }));
-  r.post('/library', auth, adminOnly, ah(async (req, res) => { res.status(201).json({ item: await store.library.create(pool, libraryItemSchema.parse(req.body) as any) }); }));
+  r.post('/library', auth, adminOnly, ah(async (req, res) => { await license.require(); res.status(201).json({ item: await store.library.create(pool, libraryItemSchema.parse(req.body) as any) }); }));
   r.put('/library/:id', auth, adminOnly, ah(async (req, res) => { res.json({ item: await store.library.update(pool, param(req, 'id'), libraryItemSchema.parse(req.body) as any) }); }));
   r.delete('/library/:id', auth, adminOnly, ah(async (req, res) => {
     if (!(await store.library.remove(pool, param(req, 'id')))) throw new HttpError(404, 'Library item not found');
@@ -336,7 +352,14 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   // Every signed-in user (admins too) creates their own private clients and can share them.
   r.post('/clients', auth, ah(async (req, res) => {
     const { name } = clientSchema.parse(req.body);
-    res.status(201).json({ client: await store.clients.create(pool, name, req.user!.id) });
+    const id = req.user!.id;
+    const client = await tx(pool, async (db) => {
+      // Locked so that two requests at once cannot both take the free client.
+      await db.query('SELECT 1 FROM users WHERE id=$1 FOR UPDATE', [id]);
+      if (Number((await db.query('SELECT count(*) FROM clients WHERE owner_id=$1', [id])).rows[0].count) >= FREE_CLIENTS) await license.require();
+      return store.clients.create(db, name, id);
+    });
+    res.status(201).json({ client });
   }));
   r.patch('/clients/:id', auth, ah(async (req, res) => {
     await requireManage(pool, req, param(req, 'id'));
@@ -365,6 +388,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
     const clientId = param(req, 'id');
     await requireClient(pool, req, clientId, 'write');
     const file = shmnltSchema.parse(req.body);
+    if (file.devices.length) await license.require();
     const canManage = await isOwner(pool, req, clientId);
     const ids = new Set(file.devices.map((d) => d.id));
     if (file.links.some((l) => !ids.has(l.sourceId) || !ids.has(l.destId))) throw new HttpError(400, 'A link refers to an unknown device');
@@ -456,6 +480,7 @@ export function buildRouter(pool: Pool, cfg: Config, license: LicenseService): R
   r.post('/devices', auth, ah(async (req, res) => {
     const body = deviceCreateSchema.parse(req.body);
     await requireClient(pool, req, body.clientId, 'write');
+    await license.require();
     await assertRoom(pool, 'devices', body.clientId);
     const row = await store.devices.create(pool, body, cfg.encryptionKey);
     res.status(201).json({ device: store.mapDevice(row) });

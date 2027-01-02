@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.8.0 — licence automatique, mises à jour et liaison chiffrée
+
+- **Licence gratuite, demandée en un clic** : Administration → Licence → remplis nom et e-mail. Quand Nial-Tech accepte, la licence s'installe toute seule. Coller un texte `NIAL1.…` reste possible.
+- **Onglet Mises à jour** (serveurs sous licence) : version installée, dernière version, nouveautés et commande à lancer.
+- **Signaler un problème** : les administrateurs envoient un bug directement à Nial-Tech (leur texte, la version et l'identifiant d'installation ; aucune donnée de client).
+- **Liaison chiffrée** : tout ce que le serveur demande et reçoit est chiffré pour la clé de Nial-Tech, en plus du HTTPS. Une copie du serveur de licences, sans sa clé privée, ne peut ni lire une demande, ni y répondre, ni délivrer de licence.
+- **Révocation et rétablissement** pris en compte en 5 minutes environ au lieu de 6 h. Nial-Tech peut régler un message ou le mode autonome pour un seul serveur.
+- Chaque contact transmet la version, le numéro d'installation avec sa clé, et le numéro de licence. Le nom et l'e-mail ne partent que lors d'une demande de licence ou d'un signalement.
+
+## 1.7.0 — licence facultative, liaison et messages
+
+- **Plus de blocage après 14 jours** : le serveur s'utilise sans licence, sans limite de durée. Une licence est nécessaire seulement pour **ajouter des équipements** (import compris), **créer des types de matériel** et avoir **plus d'un client par utilisateur**. Une licence expirée ou révoquée ramène à ce mode, sans rien supprimer.
+- **État de la liaison avec le serveur de licences** dans Administration → Licence, et bandeau pour les administrateurs quand elle est perdue.
+- **Maintenance automatique après 72 h sans contact avec le serveur de licences**, avec ou sans licence, même auto-hébergé. Reprise automatique. `LICENSE_SERVER_URL` vide équivaut à ne jamais le joindre.
+- **Mode autonome** : Nial-Tech peut autoriser à distance tous les serveurs à se passer du serveur de licences, puis revenir en arrière.
+- **Messages de Nial-Tech** affichés en popup dans toutes les apps (web, desktop, mobile). Réponses signées : un faux serveur ne peut ni afficher de message ni lever la maintenance.
+
 ## 1.6.0 — 2026-11-28 — deuxième passe de sécurité
 
 Aucune fonction ne change : le site s'utilise exactement pareil. Seules des protections ont été ajoutées.

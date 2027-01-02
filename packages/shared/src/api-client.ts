@@ -1,5 +1,5 @@
 import type {
-  AdminSettings, AdminUser, Alert, AuthConfig, Client, Device, Invitation, InvitePreview, LicenseStatus, LicenseSummary, Link, LibraryItem, Member, MemberRole, Rack, Revision, Role, Site, User, Vendor,
+  AdminSettings, AdminUser, Alert, AuthConfig, Client, Device, Invitation, InvitePreview, LicenseStatus, LicenseSummary, Link, LibraryItem, Member, MemberRole, Rack, Revision, Role, Site, UpdateInfo, User, Vendor,
 } from './types';
 import type { ShmnltFile } from './shmnlt';
 
@@ -15,7 +15,7 @@ export interface ApiOptions {
   baseUrl: string;
   getToken: () => string | null | undefined;
   onUnauthorized?: () => void;
-  /** Called when the server answers 402: the trial is over and no valid licence is installed. */
+  /** Called when a feature needs a licence (402) or the service is in maintenance (503): time to read the licence state again. */
   onLicenseRequired?: () => void;
   fetchImpl?: typeof fetch;
 }
@@ -54,15 +54,17 @@ export function createApi(opts: ApiOptions) {
     if (!res.ok) {
       let message = res.statusText || 'Request failed';
       let details: unknown;
+      let code: unknown;
       try {
         const j = await res.json();
         message = j.error ?? message;
         details = j.details;
+        code = j.code;
       } catch {
         /* non JSON body */
       }
       if (res.status === 401 && token) opts.onUnauthorized?.();
-      if (res.status === 402) opts.onLicenseRequired?.();
+      if (res.status === 402 || code === 'MAINTENANCE') opts.onLicenseRequired?.();
       throw new ApiError(res.status, message, details);
     }
     return res;
@@ -90,6 +92,10 @@ export function createApi(opts: ApiOptions) {
       get: () => json<{ license: LicenseStatus }>('GET', '/license'),
       import: (license: string) => json<{ license: LicenseStatus }>('POST', '/license', { license }),
       check: () => json<{ license: LicenseStatus }>('POST', '/license/check'),
+      report: (body: { title: string; message: string; email: string }) => json<{ ok: true }>('POST', '/license/report', body),
+      update: () => json<{ update: UpdateInfo }>('GET', '/license/update'),
+      checkUpdate: () => json<{ update: UpdateInfo }>('POST', '/license/update/check'),
+      request: (body: { customer: string; email: string; note: string }) => json<{ license: LicenseStatus }>('POST', '/license/request', body),
     },
     admin: {
       settings: () => json<AdminSettings>('GET', '/admin/settings'),

@@ -5,9 +5,12 @@ import { api, errorText } from '../../lib/api';
 import { useTopology } from '../../store/topology';
 import { useUi } from '../../store/ui';
 import { LicensePanel } from '../LicensePanel';
+import { ReportPanel } from '../ReportPanel';
+import { UpdatePanel } from '../UpdatePanel';
+import { useLicense } from '../../store/license';
 import { Field, Modal, Tabs } from '../ui';
 
-type Tab = 'general' | 'catalog' | 'license';
+type Tab = 'general' | 'catalog' | 'license' | 'update' | 'report';
 const toastErr = (e: unknown, t: (k: string) => string) => useUi.getState().toast(errorText(e, t), 'error');
 
 function General() {
@@ -75,6 +78,7 @@ const EMPTY = { label: '', type: 'switch' as DeviceType, model: '', portCount: '
 function Catalog() {
   const { t } = useTranslation();
   const items = useTopology((s) => s.library);
+  const free = useLicense((s) => s.summary?.state === 'free');
   const [f, setF] = useState(EMPTY);
   const [editing, setEditing] = useState<string | null>(null);
   const n = Number(f.portCount), u = Number(f.rackUnits);
@@ -114,9 +118,10 @@ function Catalog() {
         <Field label={t('modals.device.portCount')}><input className="nf-input mono" inputMode="numeric" value={f.portCount} onChange={(e) => setF({ ...f, portCount: e.target.value })} /></Field>
         <Field label={t('modals.device.portPrefix')}><input className="nf-input mono" value={f.portPrefix} onChange={(e) => setF({ ...f, portPrefix: e.target.value })} /></Field>
         <Field label={t('admin.units')}><input className="nf-input mono" inputMode="numeric" value={f.rackUnits} onChange={(e) => setF({ ...f, rackUnits: e.target.value })} /></Field>
+        {free && !editing && <p className="col-span-2 text-xs text-mute">{t('license.needed')}</p>}
         <div className="col-span-2 flex justify-end gap-2">
           {editing && <button type="button" className="nf-btn" onClick={() => { setEditing(null); setF(EMPTY); }}>{t('common.cancel')}</button>}
-          <button className="nf-btn nf-btn-primary" disabled={!ok}>{editing ? t('common.save') : t('common.create')}</button>
+          <button className="nf-btn nf-btn-primary" disabled={!ok || (free && !editing)}>{editing ? t('common.save') : t('common.create')}</button>
         </div>
       </form>
     </div>
@@ -130,8 +135,8 @@ export function AdminModal() {
   const [tab, setTab] = useState<Tab>('general');
   return (
     <Modal title={t('admin.title')} onClose={close} width="max-w-2xl">
-      <Tabs tabs={[{ id: 'general', label: `${t('admin.general')} · SMTP` }, { id: 'catalog', label: t('admin.library') }, { id: 'license', label: t('license.tab') }]} value={tab} onChange={setTab} />
-      {tab === 'general' ? <General /> : tab === 'catalog' ? <Catalog /> : <LicensePanel />}
+      <Tabs tabs={[{ id: 'general', label: `${t('admin.general')} · SMTP` }, { id: 'catalog', label: t('admin.library') }, { id: 'license', label: t('license.tab') }, { id: 'update', label: t('update.tab') }, { id: 'report', label: t('report.tab') }]} value={tab} onChange={setTab} />
+      {tab === 'general' ? <General /> : tab === 'catalog' ? <Catalog /> : tab === 'license' ? <LicensePanel /> : tab === 'update' ? <UpdatePanel onLicense={() => setTab('license')} /> : <ReportPanel />}
     </Modal>
   );
 }

@@ -8,7 +8,7 @@ export const api = createApi({
   },
   getToken: () => useAuth.getState().token,
   onUnauthorized: () => useAuth.getState().logout(),
-  // 402 = trial over / no valid licence: the licence store listens and shows the blocking screen.
+  // Licence needed or maintenance: the licence store listens and reads the state again.
   onLicenseRequired: () => window.dispatchEvent(new Event('nf-license-required')),
 });
 
@@ -16,6 +16,7 @@ export const api = createApi({
 export function errorText(e: unknown, t: (k: string) => string): string {
   if (e instanceof ApiError) {
     if (e.status === 0) return t('errors.network');
+    if (e.status === 402) return t('license.needed');
     if (e.status === 423) return t('errors.locked');
     if (e.status === 401) return t('errors.unauthorized');
     if (e.status === 403) return t('errors.forbidden');

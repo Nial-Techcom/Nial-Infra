@@ -3,7 +3,7 @@ import type { LicenseSummary } from '@nial-infra/shared';
 import { api } from '../lib/api';
 import { useAuth } from './auth';
 
-/** Licence state of the server (trial / licensed / blocked). Refreshed periodically and whenever the API answers 402. */
+/** Licence state of the server, its link with the licence server and the current message. Refreshed every minute and on 402 / maintenance. */
 interface LicenseState {
   summary: LicenseSummary | null;
   refresh(): Promise<void>;

@@ -212,21 +212,35 @@ export interface Topology {
   links: Link[];
 }
 
-export type LicenseState = 'trial' | 'licensed' | 'blocked';
-export type LicenseBlockReason = 'trial_expired' | 'license_expired' | 'revoked' | 'unverified' | 'invalid';
+/** free = no valid licence: adding devices, equipment types and further clients is refused, the rest works. */
+export type LicenseState = 'free' | 'licensed';
+/** Why an installed licence does not count. */
+export type LicenseBlockReason = 'license_expired' | 'revoked' | 'unverified' | 'invalid';
 
-/** Public, minimal licence state (anyone can read it, so every app can show the "licence required" screen). */
+/** Public, minimal licence state (anyone can read it, so every app can show the maintenance screen and the message). */
+/** Times are in ms. maintenanceAt: when the service stops if the licence server stays unreachable. */
+export interface LicenseLink { state: 'unknown' | 'connected' | 'lost'; lastContactAt: number; maintenanceAt: number; maintenance: boolean; /** allowed by Nial-Tech to run without the licence server */ independent: boolean }
+/** Message published by the licence server for every server. Plain text. */
+export interface Notice { id: string; level: 'info' | 'maintenance'; title: string; message: string }
+
 export interface LicenseSummary {
   state: LicenseState;
   reason?: LicenseBlockReason;
   daysLeft: number | null;
   contact: string;
+  /** Missing when the server is older than 1.7. */
+  link?: LicenseLink;
+  notice?: Notice | null;
 }
+
+/** Updates tab, licensed servers only. latest: null while the licence server has not told. checkedAt in ms. */
+export interface UpdateInfo { current: string; latest: string | null; available: boolean; notes: string; checkedAt: number | null }
 
 /** Full licence state, administrators only. */
 export interface LicenseStatus extends LicenseSummary {
   installationId: string;
-  trialEndsAt: string;
   license: { id: string; customer: string; email: string; expiresAt: string | null } | null;
   verifiedAt: string | null;
+  /** Licence asked from this page: waiting for Nial-Tech, or refused. */
+  request?: 'pending' | 'refused' | null;
 }

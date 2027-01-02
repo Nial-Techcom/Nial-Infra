@@ -20,12 +20,11 @@ export interface Config {
   publicUrl: string;
   adminEmail?: string;
   adminPassword?: string;
-  /** Licence server used for revocation checks. Empty = no online check (signed file only). */
+  /** Licence server, contacted every 5 minutes. Empty = never reached: the service goes into maintenance after 72 h. */
   licenseServerUrl: string;
   /** Ed25519 public key (base64 DER). Overridable outside production only (tests). */
   licensePublicKey: string;
-  trialDays: number;
-  /** days the server keeps working when the licence server cannot be reached */
+  /** days a licence stays valid without the licence server confirming it */
   licenseGraceDays: number;
 }
 
@@ -78,9 +77,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminEmail: env.ADMIN_EMAIL || undefined,
     adminPassword: env.ADMIN_PASSWORD || undefined,
     licenseServerUrl: (env.LICENSE_SERVER_URL ?? 'https://lcsinfra.nial-tech.com').trim().replace(/\/+$/, ''),
-    // Trial length and key can only be changed outside production, so a customer cannot shorten the checks via .env.
+    // The key can only be changed outside production, so a customer cannot sign their own licences via .env.
     licensePublicKey: (!prod && env.LICENSE_PUBLIC_KEY) || LICENSE_PUBLIC_KEY,
-    trialDays: (!prod && Number(env.LICENSE_TRIAL_DAYS)) || 14,
     licenseGraceDays: 30,
   };
 }

@@ -119,11 +119,15 @@ Si tu as perdu l'accès admin :
 docker compose exec server node apps/server/dist/cli-create-admin.js ton@mail.fr "NouveauMotDePasse"
 ```
 
-## 5 bis. Licence (obligatoire après 14 jours)
+## 5 bis. Licence (facultative)
 
-Le serveur fonctionne 14 jours, puis demande une licence : **Administration → Licence → Demander une licence par e-mail** (envoie l'identifiant d'installation à contact@nial-tech.com), puis colle le texte reçu. Détails : [docs/LICENSING.md](docs/LICENSING.md). Le serveur doit pouvoir joindre `https://lcsinfra.nial-tech.com` en HTTPS.
+Le serveur fonctionne sans licence et sans limite de durée. Une licence est nécessaire pour ajouter des équipements, créer des types de matériel avoir plus d'un client par utilisateur et utiliser l'onglet Mises à jour. Elle est **gratuite** : **Administration → Licence → Demander une licence gratuite** ; elle s'installe seule une fois acceptée. Détails : [docs/LICENSING.md](docs/LICENSING.md).
+
+Le serveur doit pouvoir joindre `https://lcsinfra.nial-tech.com` en HTTPS : **après 72 h sans contact, il se met en maintenance**, avec ou sans licence.
 
 ## 6. (Optionnel) Charger le réseau de démo
+
+> Le réseau de démo ajoute des équipements : il faut une licence installée.
 
 Pour voir quelque chose tout de suite, depuis une machine avec Node 20 :
 ```bash
