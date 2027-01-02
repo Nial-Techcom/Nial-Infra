@@ -8,7 +8,7 @@
     "name": "Nial-Infra",
     "email": "contact@nial-tech.com"
   },
-  "license": "MIT",
+  "license": "UNLICENSED",
   "scripts": {
     "dev": "NIAL_INFRA_DEV_URL=http://localhost:3000 electron .",
     "start": "electron .",
