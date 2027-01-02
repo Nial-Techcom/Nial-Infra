@@ -1,21 +1,24 @@
-MIT License
+Nial-Infra
+Copyright (c) 2026-2027 Nial-Tech. Tous droits réservés. All rights reserved.
 
-Copyright (c) 2026 NetForge contributors
+Ce logiciel, son code source et sa documentation sont la propriété de Nial-Tech.
+Sans accord écrit de Nial-Tech, il est interdit de les copier, modifier,
+redistribuer, vendre, louer, ou d'en tirer un autre produit.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software, its source code and its documentation are the property of
+Nial-Tech. Without written permission from Nial-Tech, you may not copy, modify,
+redistribute, sell or rent them, or create derivative works.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Utilisation autorisée : toute personne peut installer Nial-Infra dans la version
+publiée par Nial-Tech et l'utiliser pour ses propres besoins.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Permitted use: anyone may install Nial-Infra, as published by Nial-Tech, and use
+it for their own needs.
+
+Le logiciel est fourni « en l'état », sans garantie, dans les limites de la loi.
+The software is provided "as is", without warranty, to the extent permitted by law.
+
+Les composants tiers restent soumis à leurs propres licences.
+Third-party components remain under their own licences.
+
+Contact : contact@nial-tech.com

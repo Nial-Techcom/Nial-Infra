@@ -255,7 +255,7 @@ For bug reports, feature requests, or partnership inquiries, please use the emai
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+© Nial-Tech, tous droits réservés (voir `LICENSE` à la racine du dépôt).
 
 ---
 

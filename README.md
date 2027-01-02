@@ -90,5 +90,5 @@ Mots de passe hachés (bcrypt), JWT, limitation de débit sur le login, `helmet`
 
 ## Contact & licence
 
-contact@nial-tech.com · Licence MIT (voir `LICENSE`).
+contact@nial-tech.com · © Nial-Tech, tous droits réservés (voir `LICENSE`).
 Spec technique d'origine : `legacy-prototype/README-spec-original.md`.

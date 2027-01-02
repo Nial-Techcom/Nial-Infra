@@ -8,7 +8,7 @@
     "name": "NetForge",
     "email": "contact@nial-tech.com"
   },
-  "license": "MIT",
+  "license": "UNLICENSED",
   "scripts": {
     "dev": "NETFORGE_DEV_URL=http://localhost:3000 electron .",
     "start": "electron .",
